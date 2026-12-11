@@ -457,7 +457,8 @@ egress_cleanup() {
                 unique_targets=$(printf '%s\n' "$blocked_lines" \
                     | awk '{print $3 " (" $4 ")"}' \
                     | sort -u \
-                    | paste -sd ', ' -)
+                    | paste -sd ',' - \
+                    | sed 's/,/, /g')
                 echo >&2
                 echo "Egress proxy blocked ${blocked_count} outbound request(s): ${unique_targets}" >&2
                 echo "Tip: allow a host or preset with --allow <host|preset> (see --list-presets)." >&2

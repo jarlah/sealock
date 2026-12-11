@@ -657,6 +657,11 @@ case "${1:-}" in
         ;;
     logs)
         echo "EGRESS_PROXY_READY"
+        if [ -n "${MOCK_BLOCKED:-}" ]; then
+            echo "EGRESS_BLOCKED CONNECT b.example:443 reason=not_in_allowlist"
+            echo "EGRESS_BLOCKED GET a.example:80 reason=not_in_allowlist"
+            echo "EGRESS_BLOCKED GET a.example:80 reason=not_in_allowlist"
+        fi
         ;;
     inspect)
         case "$3" in
@@ -761,6 +766,10 @@ test_splash_restricted_egress_summary_and_warnings() {
     unset HTTP_PROXY
     out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --no-agent-hosts -c true 2>/dev/null)
     grep -Fq "Outbound egress: restricted (0 allowed hosts" <<< "$out"
+
+    # Blocked requests are summarised on exit as a deduplicated ", "-separated list
+    err=$(MOCK_BLOCKED=1 RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --no-agent-hosts -c true 2>&1 >/dev/null)
+    grep -Fxq "Egress proxy blocked 3 outbound request(s): a.example:80 (reason=not_in_allowlist), b.example:443 (reason=not_in_allowlist)" <<< "$err"
 }
 run_isolated "restricted egress summary and deferred warnings survive output capture" test_splash_restricted_egress_summary_and_warnings
 

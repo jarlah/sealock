@@ -39,6 +39,7 @@ tests/
   test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh, splash tests
   test_egress_proxy.mjs           # Node test suite for egress/proxy.mjs (rules, SSRF, HTTP/CONNECT, upstream chaining)
 docs/                             # Static GitHub Pages landing page + mirrored docs/install.sh
+  media/                          # Terminal recordings (MP4/WebM + poster PNG) embedded in the landing page
 .github/workflows/smoketest.yml   # CI: ShellCheck, unit tests, live Docker+Podman egress & build matrix
 ```
 
@@ -95,6 +96,7 @@ Security rules for plugins:
 
 - **`install.sh` == `docs/install.sh`**: Must remain byte-for-byte identical (enforced by `tests/test_cli.sh`).
 - **Docs & Landing Page**: When changing CLI flags, agents, toolchains, or presets, update `sealock` (`_print_usage`), `README.md`, `docs/index.html`, `docs/main.js`, and `docs/llms.txt` as appropriate.
+- **Landing page recordings**: The terminals on the landing page are videos of real Sealock output in `docs/media/` (`sealock-startup.*`, `sealock-egress.*`), each with a hidden text transcript next to its `<video>` in `docs/index.html`. When startup output, the splash art, the summary line, or the egress block summary changes, re-record them and update the transcripts; never hand-write terminal output there.
 - **Shell portability**: `install.sh` is POSIX `sh` (`#!/bin/sh`, `set -eu`). `egress/egress.sh` and `splash/splash.sh` avoid Bash 4+ associative arrays for Bash 3.2 compatibility. Preserve legacy `AGENT_NET`/`AGENT_ALLOW`/`AGENT_AUTH` env fallbacks behind `SEALOCK_*`.
 
 ## Validation & Testing
