@@ -121,32 +121,18 @@ _guard_fingerprint() {
     fi
 }
 
-# Usage: guard_mktemp_outside <dir>
-# Prints the path of a new temp file that is not inside <dir> (mktemp honors
-# $TMPDIR, which may point into the workspace, where the agent could delete
-# or rewrite it).
-guard_mktemp_outside() {
-    local dir="$1" f parent
-    f=$(mktemp) || return 1
-    parent=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || parent=""
-    if [ -n "$parent" ] && [ "$parent" != "$dir" ] && ! _guard_is_inside "$parent" "$dir"; then
-        printf '%s\n' "$f"
-        return 0
-    fi
-    rm -f "$f"
-    mktemp /tmp/sealock.XXXXXX
-}
-
-# Usage: guard_git_snapshot <dir> <outfile>
-# Writes "<fingerprint><TAB><path relative to dir>" for every git config,
+# Usage: guard_git_snapshot <dir>
+# Prints "<fingerprint><TAB><path relative to dir>" for every git config,
 # hook, attributes file and gitdir/commondir pointer found in the workspace.
 # Every .git at any depth is covered (vendored deps and node_modules
 # included): a shell prompt that runs `git status` makes any directory the
 # user later enters a place where git runs.
+# The caller keeps the output in memory (a shell variable), never in a file:
+# any temp directory may be inside the writable workspace (a workspace of
+# /tmp, or TMPDIR pointing into it), where the agent could rewrite or delete
+# the baseline.
 guard_git_snapshot() {
     local dir="$1"
-    local out="$2"
-    : > "$out"
     (
         cd "$dir" 2>/dev/null || exit 0
         find . -name .git -print0 -prune 2>/dev/null |
@@ -173,44 +159,39 @@ guard_git_snapshot() {
             rel=$(printf '%s' "${path#./}" | LC_ALL=C tr '\000-\037\177' '?')
             printf '%s\t%s\n' "$(_guard_fingerprint "$path")" "$rel"
         done
-    ) | LC_ALL=C sort > "$out"
+    ) | LC_ALL=C sort || true
 }
 
-# Usage: guard_git_report <dir> <snapshot-file>
-# Compares the workspace against a snapshot taken before the run and warns on
-# stderr about added, modified and removed entries. Always returns 0.
+# Usage: guard_git_report <dir> <snapshot>
+# Compares the workspace against a snapshot (the output of guard_git_snapshot,
+# possibly empty) taken before the run and warns on stderr about added,
+# modified and removed entries. Always returns 0.
 guard_git_report() {
     local dir="$1"
     local before="$2"
-    if [ -z "$before" ]; then
-        return 0
-    fi
-    if [ ! -f "$before" ]; then
+    local changes
+    # "before" and "after" go to awk as one stream split by a marker line.
+    # Every record contains a TAB, so no record (and no agent-chosen path)
+    # can look like the marker. Paths are chosen inside the sandbox: drop
+    # control bytes before they reach the user's terminal.
+    changes=$(
         {
-            echo
-            echo "Warning: the git snapshot taken before this session ($before) is gone, so sealock cannot tell whether git configuration or hooks in $dir changed."
-            echo "Review .git/config and .git/hooks before running git in this directory."
-        } >&2
-        return 0
-    fi
-
-    local after changes
-    after=$(guard_mktemp_outside "$dir") || return 0
-    guard_git_snapshot "$dir" "$after"
-    # Paths are chosen inside the sandbox: drop control bytes before they
-    # reach the user's terminal. Records are told apart by file name, not
-    # by FNR, so an empty "before" snapshot still counts as the baseline.
-    changes=$(awk -F '\t' '
-        FILENAME == ARGV[1] { before[$2] = $1; next }
-        {
-            seen[$2] = 1
-            if (!($2 in before)) print $2 "\tadded"
-            else if (before[$2] != $1) print $2 "\tmodified"
-        }
-        END { for (p in before) if (!(p in seen)) print p "\tremoved" }
-    ' "$before" "$after" | LC_ALL=C sort | LC_ALL=C tr -d '\000-\010\013-\037\177' \
-        | awk -F '\t' '{ printf "  %-9s %s\n", $2, $1 }') || changes=""
-    rm -f "$after"
+            [ -z "$before" ] || printf '%s\n' "$before"
+            echo '--after--'
+            guard_git_snapshot "$dir"
+        } | awk -F '\t' '
+            $0 == "--after--" { after = 1; next }
+            $0 == "" { next }
+            !after { before[$2] = $1; next }
+            {
+                seen[$2] = 1
+                if (!($2 in before)) print $2 "\tadded"
+                else if (before[$2] != $1) print $2 "\tmodified"
+            }
+            END { for (p in before) if (!(p in seen)) print p "\tremoved" }
+        ' | LC_ALL=C sort | LC_ALL=C tr -d '\000-\010\013-\037\177' \
+          | awk -F '\t' '{ printf "  %-9s %s\n", $2, $1 }'
+    ) || changes=""
 
     if [ -z "$changes" ]; then
         return 0

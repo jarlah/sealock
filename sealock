@@ -430,20 +430,21 @@ TMP_AGENT_CONFIG=""
 # shellcheck source=/dev/null
 source "$AGENT_PLUGIN"
 
-# Fingerprint of the workspace's git config and hooks, compared on exit.
+# Fingerprint of the workspace's git config and hooks, compared on exit. It
+# stays in memory: any temp file could be inside the writable workspace.
 GIT_SNAPSHOT=""
+GIT_SNAPSHOT_TAKEN=0
 SANDBOX_STARTED=0
 
 cleanup() {
     local rc=$?
     splash_abort "$rc" || true
     egress_cleanup "$LOG_EGRESS" || true
-    if [ -n "$GIT_SNAPSHOT" ]; then
+    if [ "$GIT_SNAPSHOT_TAKEN" -eq 1 ]; then
+        GIT_SNAPSHOT_TAKEN=0
         if [ "$SANDBOX_STARTED" -eq 1 ]; then
             guard_git_report "$TARGET_DIR" "$GIT_SNAPSHOT" || true
         fi
-        rm -f "$GIT_SNAPSHOT"
-        GIT_SNAPSHOT=""
     fi
     herdr_cleanup || true
     if declare -F agent_cleanup >/dev/null; then
@@ -458,8 +459,8 @@ trap 'exit 143' TERM
 # A writable workspace lets the agent plant git hooks or config that the host
 # runs later; remember what is there now so the exit report can show changes.
 if [ -z "$READONLY" ]; then
-    GIT_SNAPSHOT=$(guard_mktemp_outside "$TARGET_DIR")
-    guard_git_snapshot "$TARGET_DIR" "$GIT_SNAPSHOT"
+    GIT_SNAPSHOT=$(guard_git_snapshot "$TARGET_DIR")
+    GIT_SNAPSHOT_TAKEN=1
 fi
 
 agent_prepare_mounts

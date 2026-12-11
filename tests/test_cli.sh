@@ -916,7 +916,6 @@ test_guard_git_tamper_report() {
     # shellcheck source=../workspace_guard.sh
     source "$REPO_DIR/workspace_guard.sh"
     work="$tmp_dir/work"
-    snap="$tmp_dir/snapshot"
     mkdir -p "$work/.git/hooks" "$work/.git/info" "$work/.git/objects/hooks" "$work/src" \
         "$work/vendored/.git/hooks" "$work/node_modules/pkg/.git/hooks"
     printf '[core]\n\tbare = false\n' > "$work/.git/config"
@@ -925,11 +924,11 @@ test_guard_git_tamper_report() {
     printf '#!/bin/sh\n' > "$work/.git/hooks/commit-msg"
     printf '[core]\n' > "$work/vendored/.git/config"
 
-    guard_git_snapshot "$work" "$snap"
-    grep -Fq ".git/config" "$snap"
-    grep -Fq ".git/hooks/pre-push" "$snap"
-    grep -Fq "vendored/.git/config" "$snap"
-    if grep -Fq ".sample" "$snap"; then return 1; fi
+    snap=$(guard_git_snapshot "$work")
+    grep -Fq ".git/config" <<< "$snap"
+    grep -Fq ".git/hooks/pre-push" <<< "$snap"
+    grep -Fq "vendored/.git/config" <<< "$snap"
+    if grep -Fq ".sample" <<< "$snap"; then return 1; fi
 
     # Nothing changed (ordinary work, objects and samples do not count)
     echo "code" > "$work/src/main.ex"
@@ -968,7 +967,7 @@ test_guard_git_tamper_report() {
     if grep -Fq "$esc" <<< "$out"; then return 1; fi
 
     # Hooks and config swapped for symlinks are reported and never followed
-    guard_git_snapshot "$work" "$snap"
+    snap=$(guard_git_snapshot "$work")
     echo "secret" > "$tmp_dir/outside"
     rm -rf "$work/.git/hooks"
     ln -s "$tmp_dir" "$work/.git/hooks"
@@ -989,7 +988,6 @@ test_guard_git_coverage() {
     # shellcheck source=../workspace_guard.sh
     source "$REPO_DIR/workspace_guard.sh"
     work="$tmp_dir/work"
-    snap="$tmp_dir/snapshot"
     deep="a/b/c/d/e/f/g/repo"
     mkdir -p "$work/.git/hooks" "$work/.git/worktrees/wt" "$work/deps/pkg/.git/hooks" \
         "$work/node_modules/pkg/.git" "$work/$deep/.git/hooks"
@@ -998,7 +996,7 @@ test_guard_git_coverage() {
     printf '[core]\n' > "$work/deps/pkg/.git/config"
 
     # Repositories under deps/node_modules and deeper than five levels are covered
-    guard_git_snapshot "$work" "$snap"
+    snap=$(guard_git_snapshot "$work")
     printf '\thooksPath = /app/x\n' >> "$work/deps/pkg/.git/config"
     printf '[core]\n' > "$work/node_modules/pkg/.git/config"
     printf '#!/bin/sh\n' > "$work/$deep/.git/hooks/post-checkout"
@@ -1016,8 +1014,8 @@ test_guard_git_coverage() {
     # A workspace without any git metadata: everything planted is "added"
     rm -rf "$work"
     mkdir -p "$work/src"
-    guard_git_snapshot "$work" "$snap"
-    [ ! -s "$snap" ]
+    snap=$(guard_git_snapshot "$work")
+    [ -z "$snap" ]
     mkdir -p "$work/.git/hooks"
     printf '#!/bin/sh\n' > "$work/.git/hooks/pre-commit"
     printf '[core]\n' > "$work/.git/config"
@@ -1026,25 +1024,21 @@ test_guard_git_coverage() {
     grep -Eq "^  added +\.git/config$" <<< "$out"
     if grep -Fq "removed" <<< "$out"; then return 1; fi
 
-    # A baseline that disappeared is reported, never silently skipped
-    rm -f "$snap"
-    out=$(guard_git_report "$work" "$snap" 2>&1)
-    grep -Fq "git snapshot taken before this session ($snap) is gone" <<< "$out"
-    out=$(guard_git_report "$work" "" 2>&1)
-    [ -z "$out" ]
-
-    # Temp files for the snapshot never land inside the workspace, even when
-    # TMPDIR points into it
+    # The snapshot lives in memory: neither the snapshot nor the report
+    # writes a file anywhere, so not even a TMPDIR inside the workspace (or a
+    # workspace of /tmp) puts the baseline within the agent's reach
     mkdir -p "$work/.tmp"
-    out=$(TMPDIR="$work/.tmp" guard_mktemp_outside "$work")
-    [ -f "$out" ]
-    case "$out" in "$work"/*) return 1 ;; esac
-    rm -f "$out"
+    snap=$(TMPDIR="$work/.tmp" guard_git_snapshot "$work")
+    out=$(TMPDIR="$work/.tmp" guard_git_report "$work" "$snap" 2>&1)
+    [ -z "$out" ]
     [ -z "$(ls -A "$work/.tmp")" ]
-    out=$(TMPDIR="$tmp_dir" guard_mktemp_outside "$work")
-    case "$out" in "$tmp_dir"/*) ;; *) return 1 ;; esac
+    # A file named like the before/after marker cannot split the stream
+    printf '#!/bin/sh\n' > "$work/.git/hooks/--after--"
+    out=$(guard_git_report "$work" "$snap" 2>&1)
+    grep -Eq "^  added +\.git/hooks/--after--$" <<< "$out"
+    if grep -Fq "removed" <<< "$out"; then return 1; fi
 }
-run_isolated "git guard covers nested repos at any depth, hook exec bits, commondir, empty and lost baselines" test_guard_git_coverage
+run_isolated "git guard covers nested repos at any depth, hook exec bits, commondir, empty in-memory baselines" test_guard_git_coverage
 
 _write_guard_mock_runtime() {
     # Records every call, answers the egress proxy lifecycle like a healthy
