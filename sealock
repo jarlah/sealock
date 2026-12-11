@@ -8,8 +8,8 @@ AGENT="claude"
 TOOLCHAIN="base"
 COMMAND=""
 PROMPT=""
-NET_MODE="${AGENT_NET:-restricted}"
-AUTH_MODE="${AGENT_AUTH:-}"
+NET_MODE="${SEALOCK_NET:-${AGENT_NET:-restricted}}"
+AUTH_MODE="${SEALOCK_AUTH:-${AGENT_AUTH:-}}"
 AUTH_EXPLICIT=0
 ALLOW_ARGS=()
 ALLOW_FILES=()
@@ -18,7 +18,20 @@ NO_AGENT_HOSTS=0
 LOG_EGRESS=0
 NO_BUILD=0
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_resolve_script_dir() {
+    local src="${BASH_SOURCE[0]}"
+    local dir target
+    while [ -L "$src" ]; do
+        dir="$(cd -P "$(dirname "$src")" && pwd)"
+        target="$(readlink "$src")"
+        case "$target" in
+            /*) src="$target" ;;
+            *)  src="$dir/$target" ;;
+        esac
+    done
+    cd -P "$(dirname "$src")" && pwd
+}
+SCRIPT_DIR="$(_resolve_script_dir)"
 AGENTS_DIR="$SCRIPT_DIR/agents"
 AGENT_DOCKERFILES_DIR="$SCRIPT_DIR/dockerfiles/agents"
 TOOLCHAINS_DIR="$SCRIPT_DIR/dockerfiles/toolchains"
@@ -73,10 +86,10 @@ _print_usage() {
     echo "  -h, --help               Show this help and exit"
     echo
     echo "Environment:"
-    echo "  RUNTIME       Container runtime binary (default: docker; works with Docker & Podman)"
-    echo "  AGENT_NET     Default outbound network mode (overridden by --net)"
-    echo "  AGENT_ALLOW   Comma-separated extra outbound hosts/presets (combined with --allow)"
-    echo "  AGENT_AUTH    Default credential mode (overridden by --auth)"
+    echo "  RUNTIME        Container runtime binary (default: docker; works with Docker & Podman)"
+    echo "  SEALOCK_NET    Default outbound network mode (overridden by --net; legacy: AGENT_NET)"
+    echo "  SEALOCK_ALLOW  Comma-separated extra outbound hosts/presets (combined with --allow; legacy: AGENT_ALLOW)"
+    echo "  SEALOCK_AUTH   Default credential mode (overridden by --auth; legacy: AGENT_AUTH)"
 }
 
 usage() {
@@ -250,7 +263,7 @@ if [ "$NET_MODE" != "restricted" ]; then
 fi
 
 # Default credential mode: none in -c shell command mode (unless explicitly
-# requested via --auth or AGENT_AUTH), env in agent / -p prompt mode.
+# requested via --auth or SEALOCK_AUTH/AGENT_AUTH), env in agent / -p prompt mode.
 if [ -z "$AUTH_MODE" ]; then
     if [ -n "$COMMAND" ] && [ "$AUTH_EXPLICIT" -eq 0 ]; then
         AUTH_MODE="none"
@@ -325,8 +338,9 @@ if [ "$NET_MODE" = "restricted" ]; then
             egress_add_tokens "$_h" || exit 1
         done
     fi
-    if [ -n "${AGENT_ALLOW:-}" ]; then
-        egress_add_tokens "$AGENT_ALLOW" || exit 1
+    _allow_env="${SEALOCK_ALLOW:-${AGENT_ALLOW:-}}"
+    if [ -n "$_allow_env" ]; then
+        egress_add_tokens "$_allow_env" || exit 1
     fi
     for _arg in ${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"}; do
         egress_add_tokens "$_arg" || exit 1
@@ -336,7 +350,7 @@ if [ "$NET_MODE" = "restricted" ]; then
     done
 fi
 
-AGENT_BASE_IMAGE="agent-runner-${AGENT}"
+AGENT_BASE_IMAGE="sealock-${AGENT}"
 IMAGE_TAG="$AGENT_BASE_IMAGE"
 if [ "$TOOLCHAIN" != "base" ]; then
     IMAGE_TAG="${AGENT_BASE_IMAGE}-${TOOLCHAIN}"

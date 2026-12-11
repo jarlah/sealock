@@ -1,8 +1,8 @@
-# Sandboxed Coding Agents in Docker
+# Sealock
 
-[![smoketest](https://github.com/jarlah/agent_scripts/actions/workflows/smoketest.yml/badge.svg?branch=main)](https://github.com/jarlah/agent_scripts/actions/workflows/smoketest.yml)
+[![smoketest](https://github.com/jarlah/sealock/actions/workflows/smoketest.yml/badge.svg?branch=main)](https://github.com/jarlah/sealock/actions/workflows/smoketest.yml)
 
-Run a coding agent ([Claude Code](https://github.com/anthropics/claude-code), [OpenAI Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Google Antigravity CLI](https://antigravity.google/product/antigravity-cli/), [OpenCode](https://opencode.ai), or [Aider](https://github.com/Aider-AI/aider)) in a disposable, network-restricted container with a language toolchain of your choice.
+A network-locked container sandbox for autonomous coding agents. Run [Claude Code](https://github.com/anthropics/claude-code), [OpenAI Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Google Antigravity CLI](https://antigravity.google/product/antigravity-cli/), [OpenCode](https://opencode.ai), or [Aider](https://github.com/Aider-AI/aider) in a disposable, egress-restricted container with a language toolchain of your choice.
 
 Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless Podman (including when `docker` is aliased to Podman).
 
@@ -22,7 +22,13 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 ## Usage
 
 ```sh
-./run_agent.sh [options]
+./sealock [options]
+```
+
+To invoke `sealock` from anywhere, symlink it onto your `PATH`:
+
+```sh
+ln -s "$PWD/sealock" ~/.local/bin/sealock
 ```
 
 ### Core options
@@ -63,18 +69,16 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 | Env | Description | Default |
 | --- | --- | --- |
 | `RUNTIME` | Container runtime binary (`docker` or `podman`) | `docker` |
-| `AGENT_NET` | Default `--net` mode | `restricted` |
-| `AGENT_ALLOW` | Comma-separated extra hosts/presets combined with `--allow` | — |
-| `AGENT_AUTH` | Default `--auth` mode | `env` (or `none` for `-c`) |
-
-`./run_claude.sh` is kept as a thin backwards-compatible wrapper forwarding to `run_agent.sh -a claude`.
+| `SEALOCK_NET` | Default `--net` mode (falls back to legacy `AGENT_NET`) | `restricted` |
+| `SEALOCK_ALLOW` | Comma-separated extra hosts/presets combined with `--allow` (falls back to legacy `AGENT_ALLOW`) | — |
+| `SEALOCK_AUTH` | Default `--auth` mode (falls back to legacy `AGENT_AUTH`) | `env` (or `none` for `-c`) |
 
 ## Outbound Access Control
 
 In the default `restricted` mode:
 
 1. A per-session `--internal` bridge network is created and attached to the agent container. Because `--internal` networks have no external route and no external DNS, raw sockets, `curl --noproxy '*'`, and direct DNS lookups cannot escape the container.
-2. A hardened sidecar proxy (`agent-runner-egress-proxy`, read-only rootfs, non-root, `--cap-drop=ALL`, 128 MB memory cap) runs on both the internal network and a per-session external bridge network.
+2. A hardened sidecar proxy (`sealock-egress-proxy`, read-only rootfs, non-root, `--cap-drop=ALL`, 128 MB memory cap) runs on both the internal network and a per-session external bridge network.
 3. The agent container receives `HTTP_PROXY` / `HTTPS_PROXY` (plus `NODE_USE_ENV_PROXY=1`, `GRADLE_OPTS`, `MAVEN_OPTS`, and a portable `MAVEN_ARGS=-gs /tmp/egress-maven-settings.xml` so `mvn` and `./mvnw` work out of the box regardless of Maven's install location).
 4. The proxy enforces:
    - **Exact, wildcard, and port rules** — rules without `:port` allow only TCP `80` and `443`; explicit `host:port` rules allow only that port. `*.example.com` matches subdomains only; `.example.com` matches both apex and subdomains.
@@ -84,7 +88,7 @@ In the default `restricted` mode:
 
 ### Built-in presets
 
-Presets live in [egress/presets.conf](egress/presets.conf). Run `./run_agent.sh --list-presets` to inspect them:
+Presets live in [egress/presets.conf](egress/presets.conf). Run `./sealock --list-presets` to inspect them:
 
 | Preset | Expanded hosts |
 | --- | --- |
@@ -128,39 +132,39 @@ For multi-provider agents (`aider` and `opencode`), when specific provider API k
 
 ```sh
 # Claude Code in the current directory (restricted to Anthropic API only, env auth)
-./run_agent.sh
+./sealock
 
 # Java project with Maven Central access allowed
-./run_agent.sh -a claude -t java --allow maven
+./sealock -a claude -t java --allow maven
 
 # Elixir project with Hex.pm + GitHub access allowed
-./run_agent.sh -a antigravity -t elixir --allow hexpm,github
+./sealock -a antigravity -t elixir --allow hexpm,github
 
 # Allow a custom internal corporate Nexus mirror (resolving to a private RFC1918 IP)
-./run_agent.sh -a claude -t java --allow nexus.corp.internal:8443 --allow-private
+./sealock -a claude -t java --allow nexus.corp.internal:8443 --allow-private
 
 # Load allowed hosts from a project file and inspect full proxy logs on exit
-./run_agent.sh -a codex -t rust --allow-file .agent-allowlist --log-egress
+./sealock -a codex -t rust --allow-file .sealock-allowlist --log-egress
 
 # Explicitly opt in to reusing host login files (minimal allowlisted files only)
-./run_agent.sh -a claude --auth host
+./sealock -a claude --auth host
 
 # OpenCode read-only with a one-shot prompt
-./run_agent.sh -a opencode -r -p 'summarize README.md'
+./sealock -a opencode -r -p 'summarize README.md'
 
 # Fully offline command execution (zero network)
-./run_agent.sh -a antigravity -t rust --net none -c 'cargo --version'
+./sealock -a antigravity -t rust --net none -c 'cargo --version'
 
 # Disable outbound limits (unrestricted network)
-./run_agent.sh -a gemini --net unrestricted
+./sealock -a gemini --net unrestricted
 
 # Use Podman explicitly
-RUNTIME=podman ./run_agent.sh -t rust --allow cargo
+RUNTIME=podman ./sealock -t rust --allow cargo
 ```
 
 ## Toolchains
 
-Each toolchain is a Dockerfile in `dockerfiles/toolchains/` built on top of the selected agent base via `--build-arg BASE_IMAGE=agent-runner-<agent>`.
+Each toolchain is a Dockerfile in `dockerfiles/toolchains/` built on top of the selected agent base via `--build-arg BASE_IMAGE=sealock-<agent>`.
 
 | Toolchain | Adds |
 | --- | --- |
@@ -199,8 +203,7 @@ node --test tests/test_egress_proxy.mjs
 ## Layout
 
 ```
-run_agent.sh                      # main entrypoint
-run_claude.sh                     # back-compat wrapper: exec run_agent.sh -a claude
+sealock                           # main CLI entrypoint
 check_sensitive.sh                # pre-mount workspace secret scanner
 egress/
   egress.sh                       # preset expansion, sidecar proxy & internal network lifecycle

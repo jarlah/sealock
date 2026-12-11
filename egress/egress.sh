@@ -1,4 +1,4 @@
-# Outbound egress allowlist & sidecar proxy lifecycle for run_agent.sh.
+# Outbound egress allowlist & sidecar proxy lifecycle for sealock.
 #
 # Architecture (when NET_MODE=restricted):
 #   1. Creates a per-session isolated internal network (--internal) with no
@@ -19,7 +19,7 @@ RUNTIME="${RUNTIME:-docker}"
 EGRESS_DIR="${SCRIPT_DIR}/egress"
 EGRESS_PRESETS_FILE="${EGRESS_DIR}/presets.conf"
 EGRESS_PROXY_DOCKERFILE="${SCRIPT_DIR}/dockerfiles/proxy.Dockerfile"
-EGRESS_PROXY_IMAGE="agent-runner-egress-proxy"
+EGRESS_PROXY_IMAGE="sealock-egress-proxy"
 EGRESS_PROXY_PORT="3128"
 
 # Runtime state (cleaned up by egress_cleanup).
@@ -245,7 +245,7 @@ _egress_write_maven_settings() {
           xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
   <proxies>
     <proxy>
-      <id>agent-egress-https</id>
+      <id>sealock-egress-https</id>
       <active>true</active>
       <protocol>https</protocol>
       <host>${proxy_ip}</host>
@@ -253,7 +253,7 @@ _egress_write_maven_settings() {
       <nonProxyHosts>localhost|127.0.0.1</nonProxyHosts>
     </proxy>
     <proxy>
-      <id>agent-egress-http</id>
+      <id>sealock-egress-http</id>
       <active>true</active>
       <protocol>http</protocol>
       <host>${proxy_ip}</host>
@@ -276,7 +276,7 @@ egress_start() {
     fi
 
     local session_id
-    session_id="agent-egress-$$-$(date +%s)-$RANDOM"
+    session_id="sealock-egress-$$-$(date +%s)-$RANDOM"
     EGRESS_EXT_NET="${session_id}-ext"
     EGRESS_INT_NET="${session_id}-int"
     EGRESS_PROXY_CONTAINER="${session_id}-proxy"

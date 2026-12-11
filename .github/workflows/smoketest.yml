@@ -15,7 +15,7 @@ jobs:
 
       - name: ShellCheck
         run: |
-          shellcheck -x -P SCRIPTDIR run_agent.sh run_claude.sh check_sensitive.sh tests/test_cli.sh
+          shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh tests/test_cli.sh
           shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh
 
       - name: CLI & plugin unit tests
@@ -38,7 +38,7 @@ jobs:
 
       - name: Verify outbound allowlist and internal network isolation
         run: |
-          ./run_agent.sh \
+          ./sealock \
             -a antigravity \
             -d "$(mktemp -d)" \
             --allow maven \
@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify --net none blocks all outbound traffic
         run: |
-          ./run_agent.sh \
+          ./sealock \
             -a antigravity \
             -d "$(mktemp -d)" \
             --net none \
@@ -72,7 +72,7 @@ jobs:
 
       - name: Verify Maven through egress proxy (--allow maven)
         run: |
-          ./run_agent.sh \
+          ./sealock \
             -a antigravity \
             -t java \
             -d "$(mktemp -d)" \
@@ -82,7 +82,7 @@ jobs:
 
       - name: Verify Hex.pm through egress proxy (--allow hexpm)
         run: |
-          ./run_agent.sh \
+          ./sealock \
             -a antigravity \
             -t elixir \
             -d "$(mktemp -d)" \
@@ -114,7 +114,7 @@ jobs:
             antigravity) cli="agy --version" ;;
             opencode)    cli="opencode --version" ;;
           esac
-          ./run_agent.sh \
+          ./sealock \
             -a "${{ matrix.agent }}" \
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \
@@ -130,7 +130,7 @@ jobs:
             node)   cli="node --version && npm --version" ;;
             rust)   cli="rustc --version && cargo --version" ;;
           esac
-          ./run_agent.sh \
+          ./sealock \
             -a "${{ matrix.agent }}" \
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \

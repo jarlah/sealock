@@ -50,7 +50,7 @@ assert_not_contains() {
 }
 
 # 1. Bash syntax check for all shell scripts
-for f in "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
+for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
     if bash -n "$f"; then
         pass "bash -n $(basename "$f")"
     else
@@ -58,23 +58,32 @@ for f in "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/agents/*.sh "$REPO
     fi
 done
 
-# 2. CLI help & presets listing
-out=$("$REPO_DIR/run_agent.sh" --help)
+# 2. CLI help, symlink invocation & presets listing
+out=$("$REPO_DIR/sealock" --help)
 assert_contains "$out" "--allow" "--help documents --allow"
 assert_contains "$out" "--auth" "--help documents --auth"
+assert_contains "$out" "SEALOCK_NET" "--help documents SEALOCK_NET"
+assert_contains "$out" "SEALOCK_ALLOW" "--help documents SEALOCK_ALLOW"
+assert_contains "$out" "SEALOCK_AUTH" "--help documents SEALOCK_AUTH"
 assert_contains "$out" "antigravity" "--help lists antigravity agent"
 assert_contains "$out" "opencode" "--help lists opencode agent"
 
-out=$("$REPO_DIR/run_agent.sh" -h)
+out=$("$REPO_DIR/sealock" -h)
 assert_contains "$out" "Usage:" "-h exits 0 and prints Usage"
 
-presets_out=$("$REPO_DIR/run_agent.sh" --list-presets)
+presets_out=$("$REPO_DIR/sealock" --list-presets)
 assert_contains "$presets_out" "repo1.maven.org" "--list-presets expands maven"
 assert_contains "$presets_out" "repo.hex.pm" "--list-presets expands hexpm"
 assert_contains "$presets_out" "index.crates.io" "--list-presets expands cargo"
 assert_contains "$presets_out" "registry.npmjs.org" "--list-presets expands npm"
 
-# 3. CLI error handling
+tmp_bin=$(mktemp -d)
+ln -s "$REPO_DIR/sealock" "$tmp_bin/sealock"
+symlink_out=$("$tmp_bin/sealock" --list-presets)
+rm -rf "$tmp_bin"
+assert_contains "$symlink_out" "repo1.maven.org" "symlinked sealock resolves repo directory"
+
+# 3. CLI error handling & env var precedence
 expect_fail() {
     local desc="$1"
     shift
@@ -85,18 +94,26 @@ expect_fail() {
     fi
 }
 
-expect_fail "rejects -c and -p together" "$REPO_DIR/run_agent.sh" -c "echo hi" -p "hello"
-expect_fail "rejects unknown option" "$REPO_DIR/run_agent.sh" --does-not-exist
-expect_fail "rejects positional argument" "$REPO_DIR/run_agent.sh" stray-arg
-expect_fail "rejects invalid --net mode" "$REPO_DIR/run_agent.sh" --net bogus
-expect_fail "rejects invalid --auth mode" "$REPO_DIR/run_agent.sh" --auth bogus
-expect_fail "rejects --allow with --net none" "$REPO_DIR/run_agent.sh" --net none --allow maven
-expect_fail "rejects --allow with --net unrestricted" "$REPO_DIR/run_agent.sh" --net unrestricted --allow maven
-expect_fail "rejects unknown agent" "$REPO_DIR/run_agent.sh" -a nonexistent
-expect_fail "rejects unknown toolchain" "$REPO_DIR/run_agent.sh" -t nonexistent
-expect_fail "rejects non-existent directory" "$REPO_DIR/run_agent.sh" -d /nonexistent-dir-xyz-12345
-expect_fail "rejects URL with scheme in --allow" "$REPO_DIR/run_agent.sh" -d "$(mktemp -d)" --allow "https://repo1.maven.org" -c "true"
-expect_fail "rejects bare wildcard in --allow" "$REPO_DIR/run_agent.sh" -d "$(mktemp -d)" --allow "*" -c "true"
+expect_fail "rejects -c and -p together" "$REPO_DIR/sealock" -c "echo hi" -p "hello"
+expect_fail "rejects unknown option" "$REPO_DIR/sealock" --does-not-exist
+expect_fail "rejects positional argument" "$REPO_DIR/sealock" stray-arg
+expect_fail "rejects invalid --net mode" "$REPO_DIR/sealock" --net bogus
+expect_fail "rejects invalid SEALOCK_NET" env SEALOCK_NET=bogus "$REPO_DIR/sealock" -c "true"
+expect_fail "rejects invalid legacy AGENT_NET" env AGENT_NET=bogus "$REPO_DIR/sealock" -c "true"
+expect_fail "rejects invalid --auth mode" "$REPO_DIR/sealock" --auth bogus
+expect_fail "rejects invalid SEALOCK_AUTH" env SEALOCK_AUTH=bogus "$REPO_DIR/sealock" -c "true"
+expect_fail "rejects invalid legacy AGENT_AUTH" env AGENT_AUTH=bogus "$REPO_DIR/sealock" -c "true"
+prec_out=$(env SEALOCK_NET=none AGENT_NET=bogus "$REPO_DIR/sealock" --allow maven -c "true" 2>&1 || true)
+assert_contains "$prec_out" "require --net restricted" "SEALOCK_NET takes precedence over legacy AGENT_NET"
+expect_fail "rejects --allow with --net none" "$REPO_DIR/sealock" --net none --allow maven
+expect_fail "rejects --allow with --net unrestricted" "$REPO_DIR/sealock" --net unrestricted --allow maven
+expect_fail "rejects unknown agent" "$REPO_DIR/sealock" -a nonexistent
+expect_fail "rejects unknown toolchain" "$REPO_DIR/sealock" -t nonexistent
+expect_fail "rejects non-existent directory" "$REPO_DIR/sealock" -d /nonexistent-dir-xyz-12345
+expect_fail "rejects URL with scheme in --allow" "$REPO_DIR/sealock" -d "$(mktemp -d)" --allow "https://repo1.maven.org" -c "true"
+expect_fail "rejects bare wildcard in --allow" "$REPO_DIR/sealock" -d "$(mktemp -d)" --allow "*" -c "true"
+expect_fail "rejects invalid rule in SEALOCK_ALLOW" env SEALOCK_ALLOW="https://bad.example" "$REPO_DIR/sealock" -d "$(mktemp -d)" -c "true"
+expect_fail "rejects invalid rule in legacy AGENT_ALLOW" env AGENT_ALLOW="https://bad.example" "$REPO_DIR/sealock" -d "$(mktemp -d)" -c "true"
 
 # 4. Egress preset & allow-file expansion
 SCRIPT_DIR="$REPO_DIR"
