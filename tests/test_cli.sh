@@ -186,45 +186,61 @@ echo '{"model":"anthropic/claude"}' > "$fake_home/.config/opencode/opencode.json
 echo '{"provider":"secret"}' > "$fake_home/.local/share/opencode/auth.json"
 echo 'private db' > "$fake_home/.local/share/opencode/opencode.db"
 
+run_isolated() {
+    local desc="$1"
+    shift
+    local rc=0
+    set +e
+    (
+        set -euo pipefail
+        "$@"
+    )
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+        pass "$desc"
+    else
+        fail "$desc"
+    fi
+}
+
+test_agent_env_mode() {
+    local ag="$1"
+    export HOME="$fake_home"
+    export ANTHROPIC_API_KEY="sk-ant-super-secret"
+    export OPENAI_API_KEY="sk-openai-super-secret"
+    export GEMINI_API_KEY="gemini-super-secret"
+    # shellcheck disable=SC2034
+    AGENT_AUTH_MODE="env"
+    AGENT_DOCKER_ARGS=()
+    AGENT_DEFAULT_HOSTS=()
+    TMP_AGENT_DIR=""
+    TMP_AGENT_CONFIG=""
+    # shellcheck source=/dev/null
+    source "$REPO_DIR/agents/${ag}.sh"
+    trap agent_cleanup EXIT
+    agent_prepare_mounts >/dev/null
+    local args_str="${AGENT_DOCKER_ARGS[*]}"
+    if grep -Fq "super-secret" <<< "$args_str"; then
+        echo "LEAKED_SECRET"
+        return 1
+    fi
+    # Ensure host credentials were NOT copied in env mode
+    if [ -n "$TMP_AGENT_DIR" ] && { [ -e "$TMP_AGENT_DIR/.credentials.json" ] || [ -e "$TMP_AGENT_DIR/auth.json" ] || [ -e "$TMP_AGENT_DIR/oauth_creds.json" ]; }; then
+        echo "COPIED_HOST_CREDS_IN_ENV_MODE"
+        return 1
+    fi
+    agent_cleanup
+    [ -z "$TMP_AGENT_DIR" ] || [ ! -e "$TMP_AGENT_DIR" ]
+    [ -z "$TMP_AGENT_CONFIG" ] || [ ! -e "$TMP_AGENT_CONFIG" ]
+}
+
 # Verify default env mode NEVER mounts host files and NEVER puts secret values in argv
 for ag in claude codex gemini aider antigravity opencode; do
-    if (
-        export HOME="$fake_home"
-        export ANTHROPIC_API_KEY="sk-ant-super-secret"
-        export OPENAI_API_KEY="sk-openai-super-secret"
-        export GEMINI_API_KEY="gemini-super-secret"
-        # shellcheck disable=SC2034
-        AGENT_AUTH_MODE="env"
-        AGENT_DOCKER_ARGS=()
-        # shellcheck disable=SC2034
-        AGENT_DEFAULT_HOSTS=()
-        TMP_AGENT_DIR=""
-        TMP_AGENT_CONFIG=""
-        # shellcheck source=/dev/null
-        source "$REPO_DIR/agents/${ag}.sh"
-        agent_prepare_mounts >/dev/null
-        args_str="${AGENT_DOCKER_ARGS[*]}"
-        if grep -Fq "super-secret" <<< "$args_str"; then
-            echo "LEAKED_SECRET"
-            exit 1
-        fi
-        # Ensure host credentials were NOT copied in env mode
-        if [ -n "$TMP_AGENT_DIR" ] && { [ -e "$TMP_AGENT_DIR/.credentials.json" ] || [ -e "$TMP_AGENT_DIR/auth.json" ] || [ -e "$TMP_AGENT_DIR/oauth_creds.json" ]; }; then
-            echo "COPIED_HOST_CREDS_IN_ENV_MODE"
-            exit 1
-        fi
-        agent_cleanup
-        [ -z "$TMP_AGENT_DIR" ] || [ ! -e "$TMP_AGENT_DIR" ]
-        [ -z "$TMP_AGENT_CONFIG" ] || [ ! -e "$TMP_AGENT_CONFIG" ]
-    ); then
-        pass "agent '$ag' env mode forwards keys safely without copying host creds"
-    else
-        fail "agent '$ag' env mode failed"
-    fi
+    run_isolated "agent '$ag' env mode forwards keys safely without copying host creds" test_agent_env_mode "$ag"
 done
 
-# Verify gemini host mode NEVER copies ~/.gemini/antigravity-cli
-if (
+test_gemini_host_mode() {
     export HOME="$fake_home"
     # shellcheck disable=SC2034
     AGENT_AUTH_MODE="host"
@@ -232,19 +248,18 @@ if (
     TMP_AGENT_DIR=""
     # shellcheck source=/dev/null
     source "$REPO_DIR/agents/gemini.sh"
+    trap agent_cleanup EXIT
     agent_prepare_mounts >/dev/null
     [ -f "$TMP_AGENT_DIR/oauth_creds.json" ]
     [ ! -e "$TMP_AGENT_DIR/antigravity-cli" ]
     agent_cleanup
     [ ! -e "$TMP_AGENT_DIR" ]
-); then
-    pass "gemini --auth host copies oauth_creds.json only (excludes antigravity-cli/)"
-else
-    fail "gemini --auth host isolation failed"
-fi
+}
 
-# Verify codex host mode copies auth.json only (excludes history.jsonl / sessions)
-if (
+# Verify gemini host mode NEVER copies ~/.gemini/antigravity-cli
+run_isolated "gemini --auth host copies oauth_creds.json only (excludes antigravity-cli/)" test_gemini_host_mode
+
+test_codex_host_mode() {
     export HOME="$fake_home"
     # shellcheck disable=SC2034
     AGENT_AUTH_MODE="host"
@@ -252,26 +267,28 @@ if (
     TMP_AGENT_DIR=""
     # shellcheck source=/dev/null
     source "$REPO_DIR/agents/codex.sh"
+    trap agent_cleanup EXIT
     agent_prepare_mounts >/dev/null
     [ -f "$TMP_AGENT_DIR/auth.json" ]
     [ ! -e "$TMP_AGENT_DIR/history.jsonl" ]
     [ ! -e "$TMP_AGENT_DIR/sessions" ]
     agent_cleanup
-); then
-    pass "codex --auth host copies auth.json only (excludes history/sessions)"
-else
-    fail "codex --auth host isolation failed"
-fi
+    [ ! -e "$TMP_AGENT_DIR" ]
+}
 
-# Verify antigravity host mode copies settings.json + ADC only (excludes brain/ and history.jsonl)
-if (
+# Verify codex host mode copies auth.json only (excludes history.jsonl / sessions)
+run_isolated "codex --auth host copies auth.json only (excludes history/sessions)" test_codex_host_mode
+
+test_antigravity_host_mode() {
     export HOME="$fake_home"
+    unset GOOGLE_APPLICATION_CREDENTIALS
     # shellcheck disable=SC2034
     AGENT_AUTH_MODE="host"
     AGENT_DOCKER_ARGS=()
     TMP_AGENT_DIR=""
     # shellcheck source=/dev/null
     source "$REPO_DIR/agents/antigravity.sh"
+    trap agent_cleanup EXIT
     agent_prepare_mounts >/dev/null
     [ -f "$TMP_AGENT_DIR/settings.json" ]
     [ ! -e "$TMP_AGENT_DIR/brain" ]
@@ -280,14 +297,12 @@ if (
     agent_cleanup
     [ ! -e "$TMP_AGENT_DIR" ]
     [ ! -e "$TMP_AGY_ADC" ]
-); then
-    pass "antigravity --auth host copies settings.json + ADC only (excludes brain/history)"
-else
-    fail "antigravity --auth host isolation failed"
-fi
+}
 
-# Verify opencode host mode copies opencode.json + auth.json only (excludes opencode.db)
-if (
+# Verify antigravity host mode copies settings.json + ADC only (excludes brain/ and history.jsonl)
+run_isolated "antigravity --auth host copies settings.json + ADC only (excludes brain/history)" test_antigravity_host_mode
+
+test_opencode_host_mode() {
     export HOME="$fake_home"
     # shellcheck disable=SC2034
     AGENT_AUTH_MODE="host"
@@ -295,6 +310,7 @@ if (
     TMP_AGENT_DIR=""
     # shellcheck source=/dev/null
     source "$REPO_DIR/agents/opencode.sh"
+    trap agent_cleanup EXIT
     agent_prepare_mounts >/dev/null
     [ -f "$TMP_AGENT_DIR/opencode.json" ]
     [ -f "$TMP_AGENT_LOCAL/share/opencode/auth.json" ]
@@ -302,14 +318,12 @@ if (
     agent_cleanup
     [ ! -e "$TMP_AGENT_DIR" ]
     [ ! -e "$TMP_AGENT_LOCAL" ]
-); then
-    pass "opencode --auth host copies opencode.json + auth.json only (excludes opencode.db)"
-else
-    fail "opencode --auth host isolation failed"
-fi
+}
 
-# Verify aider narrows AGENT_DEFAULT_HOSTS to active API keys
-if (
+# Verify opencode host mode copies opencode.json + auth.json only (excludes opencode.db)
+run_isolated "opencode --auth host copies opencode.json + auth.json only (excludes opencode.db)" test_opencode_host_mode
+
+test_aider_host_narrowing() {
     export HOME="$fake_home"
     unset OPENAI_API_KEY ANTHROPIC_API_KEY DEEPSEEK_API_KEY OPENROUTER_API_KEY \
           GEMINI_API_KEY GROQ_API_KEY MISTRAL_API_KEY COHERE_API_KEY
@@ -321,15 +335,15 @@ if (
     TMP_AGENT_CONFIG=""
     # shellcheck source=/dev/null
     source "$REPO_DIR/agents/aider.sh"
+    trap agent_cleanup EXIT
     agent_prepare_mounts >/dev/null
     [ "${#AGENT_DEFAULT_HOSTS[@]}" -eq 1 ]
     [ "${AGENT_DEFAULT_HOSTS[0]}" = "api.anthropic.com" ]
     agent_cleanup
-); then
-    pass "aider narrows AGENT_DEFAULT_HOSTS to active API key provider"
-else
-    fail "aider host narrowing failed"
-fi
+}
+
+# Verify aider narrows AGENT_DEFAULT_HOSTS to active API keys
+run_isolated "aider narrows AGENT_DEFAULT_HOSTS to active API key provider" test_aider_host_narrowing
 
 echo
 echo "Summary: $PASS passed, $FAIL failed"
