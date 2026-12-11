@@ -105,25 +105,100 @@ _guard_digest() {
     fi
 }
 
-# Symlinks are fingerprinted by their target and never followed, so a link
-# planted by the agent cannot make the host read an arbitrary file. Regular
-# files also record the executable bit: git only runs executable hooks, so a
-# chmod +x on an existing hook activates it without changing its content.
+# Usage: _guard_resolve <path>
+# Prints the physical path <path> leads to, following every symlink (Bash 3.2
+# and macOS have no portable realpath). Fails on a link loop.
+_guard_resolve() {
+    local p="$1" t d n=0
+    while [ -L "$p" ]; do
+        n=$((n + 1))
+        [ "$n" -le 40 ] || return 1
+        t=$(readlink "$p") || return 1
+        case "$t" in
+            /*) p="$t" ;;
+            *) p="$(dirname "$p")/$t" ;;
+        esac
+    done
+    if [ -d "$p" ]; then
+        (cd -P "$p" 2>/dev/null && pwd -P)
+        return
+    fi
+    d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+    printf '%s/%s\n' "${d%/}" "$(basename "$p")"
+}
+
+# Returns 0 when physical path $1 is strictly inside the workspace being
+# snapshotted ($GUARD_ROOT, set by guard_git_snapshot).
+_guard_in_root() {
+    [ -n "${GUARD_ROOT:-}" ] && _guard_is_inside "$1" "$GUARD_ROOT"
+}
+
+# Regular files record the executable bit: git only runs executable hooks, so
+# a chmod +x on an existing hook activates it without changing its content.
+_guard_file_fp() {
+    if [ -x "$1" ]; then printf '%s' 'x:'; else printf '%s' '-:'; fi
+    _guard_digest < "$1"
+}
+
+# Symlinks are fingerprinted by their link text. Their target is read only
+# when it resolves to a regular file inside the workspace: the agent can
+# rewrite such a target without touching the link, while anything outside
+# the workspace is out of its reach (and is never read, so a planted link
+# cannot make the host read an arbitrary file).
 _guard_fingerprint() {
-    local path="$1"
+    local path="$1" fp t
     if [ -L "$path" ]; then
-        printf 'link:%s' "$(readlink "$path" | _guard_digest)"
+        fp="link:$(readlink "$path" | _guard_digest)"
+        t=$(_guard_resolve "$path") || t=""
+        if [ -n "$t" ] && [ -f "$t" ] && _guard_in_root "$t"; then
+            fp="$fp:$(_guard_file_fp "$t")"
+        fi
+        printf '%s' "$fp"
     elif [ -f "$path" ]; then
-        if [ -x "$path" ]; then printf '%s' 'x:'; else printf '%s' '-:'; fi
-        _guard_digest < "$path"
+        _guard_file_fp "$path"
     else
         printf 'other'
     fi
 }
 
+# Usage: _guard_record <file> <key>
+# Prints one snapshot record for <file> under the name <key>. The key comes
+# from inside the sandbox: every control byte (NUL, TAB and newline included)
+# becomes '?', so one file is always one TAB-separated record and one report
+# line, and a crafted name can neither forge nor hide an entry (the same
+# mapping is applied before and after the session).
+_guard_record() {
+    local rel
+    rel=$(printf '%s' "${2#./}" | LC_ALL=C tr '\000-\037\177' '?')
+    printf '%s\t%s\n' "$(_guard_fingerprint "$1")" "$rel"
+}
+
+# Usage: _guard_record_tree <physical dir> <key prefix>
+# Records every file and symlink below a hooks directory (sample hooks and
+# nested repositories excluded) under <key prefix>/<path inside the dir>.
+_guard_record_tree() {
+    local tree="$1" prefix="$2" f
+    find "$tree" -name .git -prune -o \( \( -type f -o -type l \) ! -name '*.sample' -print0 \) 2>/dev/null |
+    while IFS= read -r -d '' f; do
+        _guard_record "$f" "$prefix/${f#"$tree"/}"
+    done
+}
+
+# core.hooksPath values from the user's global and system git config. Only
+# config is read (never hooks or fsmonitor); without git on the host no hook
+# can run there, so there is nothing to watch.
+_guard_global_hookspaths() {
+    command -v git >/dev/null 2>&1 || return 0
+    (cd / && git config --global --get-all core.hooksPath 2>/dev/null) || true
+    (cd / && git config --system --get-all core.hooksPath 2>/dev/null) || true
+}
+
 # Usage: guard_git_snapshot <dir>
 # Prints "<fingerprint><TAB><path relative to dir>" for every git config,
-# hook, attributes file and gitdir/commondir pointer found in the workspace.
+# hook, attributes file and gitdir/commondir pointer found in the workspace,
+# for every file in a core.hooksPath directory inside it, and for the
+# contents of hooks directories that are symlinks into it. Symlinked hooks
+# that resolve to a file inside the workspace include that file's content.
 # Every .git at any depth is covered (vendored deps and node_modules
 # included): a shell prompt that runs `git status` makes any directory the
 # user later enters a place where git runs.
@@ -135,8 +210,12 @@ guard_git_snapshot() {
     local dir="$1"
     (
         cd "$dir" 2>/dev/null || exit 0
+        GUARD_ROOT=$(pwd -P)
         find . -name .git -print0 -prune 2>/dev/null |
         while IFS= read -r -d '' gitpath; do
+            # Tag each item: R = a .git entry (its parent is a working tree
+            # root), G = a file to record.
+            printf 'R%s\0' "$gitpath"
             if [ -d "$gitpath" ] && [ ! -L "$gitpath" ]; then
                 find "$gitpath" \
                     \( -name objects -o -name refs -o -name logs -o -name lfs -o -name rr-cache \) -prune \
@@ -144,22 +223,67 @@ guard_git_snapshot() {
                           \( -name config -o -name config.worktree -o -name commondir \
                              -o -path '*/hooks/*' -o -path '*/info/attributes' \) \
                           ! -name '*.sample' -print0 \) \
-                    -o \( -type l \( -name hooks -o -name info \) -print0 \) 2>/dev/null
+                    -o \( -type l \( -name hooks -o -name info \) -print0 \) 2>/dev/null |
+                while IFS= read -r -d '' f; do
+                    printf 'G%s\0' "$f"
+                done
             else
                 # A .git file or symlink: a gitdir pointer (worktree, submodule).
-                printf '%s\0' "$gitpath"
+                printf 'G%s\0' "$gitpath"
             fi
         done |
-        while IFS= read -r -d '' path; do
-            # The path is chosen inside the sandbox. Replace every control byte
-            # (NUL, TAB and newline included) with '?' so one file is always one
-            # TAB-separated record and one report line: a name containing a
-            # newline or TAB can neither forge/hide an entry nor corrupt the
-            # before/after diff keying (the same mapping is applied both times).
-            rel=$(printf '%s' "${path#./}" | LC_ALL=C tr '\000-\037\177' '?')
-            printf '%s\t%s\n' "$(_guard_fingerprint "$path")" "$rel"
-        done
-    ) | LC_ALL=C sort || true
+        {
+            roots=""
+            values=$(_guard_global_hookspaths)
+            while IFS= read -r -d '' item; do
+                path="${item#?}"
+                case "$item" in
+                    R*)
+                        roots="$roots$(dirname "$path")
+"
+                        continue
+                        ;;
+                esac
+                _guard_record "$path" "$path"
+                if [ -L "$path" ]; then
+                    # A symlinked hooks/ (or info/) directory: watch what is
+                    # in it when it lives inside the workspace.
+                    t=$(_guard_resolve "$path") || t=""
+                    if [ -n "$t" ] && [ -d "$t" ] && _guard_in_root "$t"; then
+                        _guard_record_tree "$t" "$path"
+                    fi
+                elif [ -f "$path" ] && command -v git >/dev/null 2>&1; then
+                    case "$path" in
+                        */config|*/config.worktree)
+                            values="$values
+$(git config --file "$path" --get-all core.hooksPath 2>/dev/null || true)"
+                            ;;
+                    esac
+                fi
+            done
+            # core.hooksPath directories inside the workspace. A relative
+            # value is relative to the working tree root, and a global one
+            # applies to every repository, so resolve each value against
+            # every root found.
+            printf '%s\n' "$values" | while IFS= read -r v; do
+                [ -n "$v" ] || continue
+                case "$v" in
+                    \~/*) v="${HOME:-}/${v#\~/}" ;;
+                esac
+                case "$v" in
+                    /*) printf '%s\n' "$v" ;;
+                    *) printf '%s' "$roots" | while IFS= read -r r; do
+                           [ -z "$r" ] || printf '%s/%s\n' "$r" "$v"
+                       done ;;
+                esac
+            done | LC_ALL=C sort -u | while IFS= read -r cand; do
+                t=$(_guard_resolve "$cand") || continue
+                if [ -d "$t" ] && _guard_in_root "$t"; then
+                    _guard_record_tree "$t" ".${t#"$GUARD_ROOT"}"
+                fi
+            done
+        }
+    ) | LC_ALL=C sort -u || true
 }
 
 # Usage: guard_git_report <dir> <snapshot>
