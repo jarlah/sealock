@@ -5,9 +5,11 @@
 // - Default-deny: only explicitly allowlisted host[:port] targets are permitted.
 // - Port restriction: rules without an explicit port only permit TCP 80 and 443.
 // - SSRF / DNS-rebinding protection: resolves DNS first, validates every returned
-//   IP (unwrapping IPv4-mapped IPv6), blocks loopback/link-local/metadata/multicast
-//   always (unless literally allowlisted by IP), blocks RFC1918/CGNAT/ULA unless
-//   EGRESS_ALLOW_PRIVATE=1, and connects directly to the verified IP.
+//   IP (judging IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 by the IPv4
+//   address they embed), blocks loopback/link-local/metadata/multicast always
+//   (unless literally allowlisted by IP), blocks RFC1918/CGNAT/ULA and other
+//   non-global ranges unless EGRESS_ALLOW_PRIVATE=1, and connects directly to
+//   the verified IP.
 // - Host header normalization on plain HTTP requests to prevent Host-header smuggling.
 // - Optional upstream corporate proxy chaining via UPSTREAM_HTTP_PROXY / UPSTREAM_HTTPS_PROXY.
 
@@ -241,27 +243,63 @@ export function canonicalizeIp(ip) {
   return groups.map((g) => g.toString(16).padStart(4, '0')).join(':');
 }
 
+// Cloud metadata / platform control-plane endpoints that sit inside otherwise
+// "private" or "public" ranges. Never reachable through a hostname rule, even
+// with EGRESS_ALLOW_PRIVATE=1.
+const METADATA_IPV4 = new Set([
+  '100.100.100.200', // Alibaba Cloud metadata (inside CGNAT 100.64.0.0/10)
+  '168.63.129.16', // Azure WireServer / health probe (publicly numbered)
+]);
+const METADATA_IPV6 = new Set([
+  'fd00:0ec2:0000:0000:0000:0000:0000:0254', // AWS IMDS (inside ULA)
+  'fd20:00ce:0000:0000:0000:0000:0000:0254', // GCP metadata server (inside ULA)
+]);
+
 function classifyIpv4(ip) {
   const n = ipv4ToInt(ip);
   if (n === null) return 'always_blocked';
   const a = (n >>> 24) & 0xff;
   const b = (n >>> 16) & 0xff;
+  const c = (n >>> 8) & 0xff;
 
-  // Unspecified (0.0.0.0/8), Loopback (127.0.0.0/8), Link-local / Cloud IMDS (169.254.0.0/16),
-  // Multicast (224.0.0.0/4), Reserved/Broadcast (240.0.0.0/4)
-  if (a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224) {
+  if (METADATA_IPV4.has(`${a}.${b}.${c}.${n & 0xff}`)) {
     return 'always_blocked';
   }
-  // RFC1918 private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and CGNAT (100.64.0.0/10)
+  // Unspecified (0.0.0.0/8), Loopback (127.0.0.0/8), Link-local / Cloud IMDS (169.254.0.0/16),
+  // IETF protocol assignments (192.0.0.0/24, includes further metadata endpoints),
+  // Multicast (224.0.0.0/4), Reserved/Broadcast (240.0.0.0/4)
+  if (a === 0 || a === 127 || (a === 169 && b === 254) || (a === 192 && b === 0 && c === 0) || a >= 224) {
+    return 'always_blocked';
+  }
+  // RFC1918 private (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), CGNAT (100.64.0.0/10),
+  // benchmarking (198.18.0.0/15), and the documentation ranges (192.0.2.0/24,
+  // 198.51.100.0/24, 203.0.113.0/24), none of which are globally routable.
   if (
     a === 10 ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 192 && b === 0 && c === 2) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113)
   ) {
     return 'private';
   }
   return 'public';
+}
+
+function embeddedIpv4(hi, lo) {
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+}
+
+// Only IP literals and plain DNS names may be used as a destination: the host
+// is echoed into the egress log and the exit summary (comma-separated), so a
+// name carrying separators or control bytes could forge entries there.
+export function isPlainHost(host) {
+  if (typeof host !== 'string' || !host) return false;
+  if (net.isIP(host)) return true;
+  return host.length <= 253 && /^[a-z0-9._-]+$/.test(host);
 }
 
 export function classifyIp(ip) {
@@ -272,21 +310,40 @@ export function classifyIp(ip) {
   const groups = expandIpv6(ip);
   if (!groups) return 'always_blocked';
 
-  // IPv4-mapped IPv6 (::ffff:0:0/96) or IPv4-compatible (::/96 except :: and ::1)
-  if (
-    groups[0] === 0 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0xffff
-  ) {
-    const v4 = `${(groups[6] >>> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >>> 8) & 0xff}.${groups[7] & 0xff}`;
-    return classifyIpv4(v4);
-  }
-
   // Unspecified ::/128 or Loopback ::1/128
   if (groups.slice(0, 7).every((g) => g === 0) && (groups[7] === 0 || groups[7] === 1)) {
+    return 'always_blocked';
+  }
+  if (METADATA_IPV6.has(groups.map((g) => g.toString(16).padStart(4, '0')).join(':'))) {
+    return 'always_blocked';
+  }
+
+  // Addresses that embed an IPv4 destination are judged by that IPv4 address,
+  // so a translator or tunnel can never be used to reach a blocked IPv4 range:
+  // IPv4-mapped (::ffff:0:0/96), deprecated IPv4-compatible (::/96), and
+  // NAT64 well-known prefix (64:ff9b::/96).
+  const highZero = groups.slice(0, 5).every((g) => g === 0);
+  if (
+    (highZero && (groups[5] === 0xffff || groups[5] === 0)) ||
+    (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0))
+  ) {
+    return classifyIpv4(embeddedIpv4(groups[6], groups[7]));
+  }
+  // Local-use NAT64 (64:ff9b:1::/48, RFC 8215). The operator picks the
+  // translation prefix length inside it (/48, /56, /64 or /96, RFC 6052
+  // section 2.2), and RFC 8215 section 5 says a node must not assume where an
+  // embedded IPv4 address sits. Without that length the destination (which
+  // may be a metadata endpoint) cannot be judged, and decoding under every
+  // layout hits 0.0.0.0/8 for nearly every address, so fail closed.
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) {
+    return 'always_blocked';
+  }
+  // 6to4 (2002::/16) embeds the IPv4 address right after the prefix.
+  if (groups[0] === 0x2002) {
+    return classifyIpv4(embeddedIpv4(groups[1], groups[2]));
+  }
+  // Teredo tunnelling (2001::/32) and the discard-only prefix (100::/64)
+  if ((groups[0] === 0x2001 && groups[1] === 0) || (groups[0] === 0x100 && groups.slice(1, 4).every((g) => g === 0))) {
     return 'always_blocked';
   }
   // Link-local fe80::/10
@@ -297,8 +354,13 @@ export function classifyIp(ip) {
   if ((groups[0] & 0xff00) === 0xff00) {
     return 'always_blocked';
   }
-  // Unique Local Address fc00::/7
-  if ((groups[0] & 0xfe00) === 0xfc00) {
+  // Unique Local Address fc00::/7, deprecated site-local fec0::/10, and the
+  // documentation prefix 2001:db8::/32
+  if (
+    (groups[0] & 0xfe00) === 0xfc00 ||
+    (groups[0] & 0xffc0) === 0xfec0 ||
+    (groups[0] === 0x2001 && groups[1] === 0xdb8)
+  ) {
     return 'private';
   }
   return 'public';
@@ -325,7 +387,7 @@ export function parseConnectAuthority(authority) {
   const port = Number(portStr);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const normalizedHost = normalizeHost(host);
-  if (!normalizedHost) return null;
+  if (!isPlainHost(normalizedHost)) return null;
   return { host: normalizedHost, port };
 }
 
@@ -515,6 +577,13 @@ export function createEgressProxy(options = {}) {
 
     const host = normalizeHost(targetUrl.hostname);
     const port = targetUrl.port ? Number(targetUrl.port) : 80;
+    // The URL parser accepts names such as "a,b.example"; never let one reach
+    // the log (same rule as CONNECT targets).
+    if (!isPlainHost(host)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('400 Bad Request: invalid target host\n');
+      return;
+    }
 
     const matchedRule = matchAllowlist(rules, host, port);
     if (!matchedRule) {

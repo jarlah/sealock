@@ -91,8 +91,70 @@ test('parseConnectAuthority parses valid targets and rejects smuggling attempts'
     'allowed.com:99999',
     'allowed.com:abc',
     '[::1]',
+    // Only IP literals and plain DNS names may reach the egress log / exit summary
+    'a,b.example:443',
+    'a;b.example:443',
+    'a(b).example:443',
+    'evil\x1b[2Jhost.example:443',
+    'evil\x07.example:443',
+    'caf\u00e9.example:443',
+    `${'a'.repeat(254)}:443`,
   ]) {
-    assert.equal(parseConnectAuthority(bad), null, `expected null for ${bad}`);
+    assert.equal(parseConnectAuthority(bad), null, `expected null for ${JSON.stringify(bad)}`);
+  }
+  assert.deepEqual(parseConnectAuthority('_srv.a-b.example:8443'), { host: '_srv.a-b.example', port: 8443 });
+});
+
+test('classifyIp judges tunnel/translation IPv6 by the embedded IPv4 and always blocks metadata endpoints', () => {
+  for (const blocked of [
+    // IPv4-compatible (::/96), NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16)
+    '::127.0.0.1',
+    '::7f00:1',
+    '::a9fe:a9fe',
+    '64:ff9b::127.0.0.1',
+    '64:ff9b::a9fe:a9fe',
+    '64:ff9b:1::a9fe:a9fe',
+    // Local-use NAT64 (64:ff9b:1::/48): the prefix length is operator-chosen,
+    // so the embedded IPv4 is unknowable (here 168.63.129.16 under a /64,
+    // 8.8.8.8 under a /96) and the whole /48 fails closed
+    '64:ff9b:1:0:a8:3f81:1000:0',
+    '64:ff9b:1::808:808',
+    '64:ff9b:1:fffe::808:808',
+    '2002:7f00:1::1',
+    '2002:a9fe:a9fe::1',
+    // Teredo and discard-only prefixes
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    '100::1',
+    // Cloud metadata endpoints that live inside private or public ranges
+    '100.100.100.200',
+    '168.63.129.16',
+    '192.0.0.192',
+    'fd00:ec2::254',
+    'fd20:ce::254',
+    '::ffff:100.100.100.200',
+    '64:ff9b::6464:64c8',
+  ]) {
+    assert.equal(classifyIp(blocked), 'always_blocked', `expected always_blocked for ${blocked}`);
+  }
+
+  for (const priv of [
+    '::10.0.0.1',
+    '64:ff9b::10.0.0.1',
+    '2002:c0a8:101::1',
+    'fec0::1',
+    '2001:db8::1',
+    '198.18.0.1',
+    '198.19.255.254',
+    '192.0.2.10',
+    '198.51.100.10',
+    '203.0.113.10',
+    '100.100.100.201',
+  ]) {
+    assert.equal(classifyIp(priv), 'private', `expected private for ${priv}`);
+  }
+
+  for (const pub of ['64:ff9b::808:808', '2002:808:808::1', '168.63.129.17', '192.0.1.1', '198.20.0.1', '2001:4860:4860::8888']) {
+    assert.equal(classifyIp(pub), 'public', `expected public for ${pub}`);
   }
 });
 
@@ -247,6 +309,15 @@ test('live proxy enforces allowlist, Host header normalization, CONNECT tunnelin
     const denied = await httpViaProxy(proxyPort, 'http://blocked.example.com/secret');
     assert.equal(denied.statusCode, 403);
     assert.ok(logs.some((l) => l.includes('EGRESS_BLOCKED GET blocked.example.com:80 reason=not_in_allowlist')));
+
+    // 3b. Host names the URL parser accepts but that could forge summary
+    // entries ("a,b.example") are rejected before anything is logged
+    const logCount = logs.length;
+    for (const forged of ['http://a,b.example/', 'http://a!b.example/', "http://a'b.example/"]) {
+      const res = await httpViaProxy(proxyPort, forged);
+      assert.equal(res.statusCode, 400, `expected 400 for ${forged}`);
+    }
+    assert.equal(logs.length, logCount);
 
     // 4. Disallowed port on allowed IP is blocked
     const deniedPort = await httpViaProxy(proxyPort, 'http://127.0.0.1:9999/');

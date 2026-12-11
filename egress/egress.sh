@@ -2,7 +2,8 @@
 #
 # Architecture (when NET_MODE=restricted):
 #   1. Creates a per-session isolated internal network (--internal) with no
-#      external route and no external DNS, plus a per-session external bridge
+#      external route, no external DNS and (Docker Engine 28+) no route to the
+#      host's own services, plus a per-session external bridge
 #      network so the proxy gets proper DNS resolution on both Docker
 #      (including systemd-resolved / corporate DNS) and rootless Podman.
 #   2. Starts a hardened, read-only, non-root Node.js HTTP/HTTPS CONNECT
@@ -283,6 +284,40 @@ _egress_warn() {
     fi
 }
 
+# Create the agent's --internal network.
+#
+# On Docker the bridge of an internal network normally still gets a host-side
+# address, so a container on it can reach every host service listening on
+# 0.0.0.0/:: (or on that bridge address) without going through the proxy.
+# Docker Engine 28+ closes this with the "isolated" gateway mode, which leaves
+# the bridge without a host address. Older engines only get a warning.
+# Rootless Podman keeps the bridge inside its own network namespace, away from
+# the host's services, so it needs no extra option.
+_egress_create_internal_net() {
+    local name="$1"
+    if [ "${IS_PODMAN:-0}" -eq 1 ]; then
+        "$RUNTIME" network create --internal "$name" >/dev/null
+        return
+    fi
+
+    local server_version major
+    server_version=$("$RUNTIME" version -f '{{.Server.Version}}' 2>/dev/null || true)
+    major="${server_version%%.*}"
+    case "$major" in
+        ""|*[!0-9]*) major=0 ;;
+    esac
+
+    if [ "$major" -ge 28 ] && "$RUNTIME" network create --internal \
+            -o com.docker.network.bridge.gateway_mode_ipv4=isolated \
+            -o com.docker.network.bridge.gateway_mode_ipv6=isolated \
+            "$name" >/dev/null; then
+        return 0
+    fi
+
+    "$RUNTIME" network create --internal "$name" >/dev/null
+    _egress_warn "Warning: this container runtime cannot isolate the sandbox network from the host (needs Docker Engine 28+). Host services listening on 0.0.0.0 are reachable from the sandbox without passing the egress proxy."
+}
+
 egress_start() {
     local allow_private="$1"
     local log_egress="$2"
@@ -305,7 +340,7 @@ egress_start() {
     # systemd-resolved / corporate split DNS on Docker) and outbound internet.
     # Internal bridge (--internal) gives the agent container zero direct egress.
     "$RUNTIME" network create "$EGRESS_EXT_NET" >/dev/null
-    "$RUNTIME" network create --internal "$EGRESS_INT_NET" >/dev/null
+    _egress_create_internal_net "$EGRESS_INT_NET"
 
     local allowlist_csv=""
     if [ ${#EGRESS_RESOLVED_RULES[@]} -gt 0 ]; then
@@ -321,7 +356,10 @@ egress_start() {
     )
 
     # Chain to host corporate proxy if set (skip localhost-only host proxies
-    # that wouldn't be reachable from inside the bridge container).
+    # that wouldn't be reachable from inside the bridge container). The URL may
+    # carry credentials, so it is forwarded by name only and never appears in
+    # the runtime's argv.
+    local upstream_http="" upstream_https=""
     local host_http_proxy="${HTTP_PROXY:-${http_proxy:-}}"
     local host_https_proxy="${HTTPS_PROXY:-${https_proxy:-}}"
     if [ -n "$host_http_proxy" ]; then
@@ -330,7 +368,8 @@ egress_start() {
                 _egress_warn "Warning: host HTTP_PROXY points to localhost and cannot be reached from the egress proxy container."
                 ;;
             *)
-                proxy_env+=(-e "UPSTREAM_HTTP_PROXY=$host_http_proxy")
+                proxy_env+=(-e UPSTREAM_HTTP_PROXY)
+                upstream_http="$host_http_proxy"
                 ;;
         esac
     fi
@@ -340,23 +379,27 @@ egress_start() {
                 _egress_warn "Warning: host HTTPS_PROXY points to localhost and cannot be reached from the egress proxy container."
                 ;;
             *)
-                proxy_env+=(-e "UPSTREAM_HTTPS_PROXY=$host_https_proxy")
+                proxy_env+=(-e UPSTREAM_HTTPS_PROXY)
+                upstream_https="$host_https_proxy"
                 ;;
         esac
     fi
 
     # Use create -> network connect -> start so both interfaces exist before
     # PID 1 launches on both Docker Engine and Podman (CNI & Netavark).
-    "$RUNTIME" create \
-        --name "$EGRESS_PROXY_CONTAINER" \
-        --network "$EGRESS_EXT_NET" \
-        --read-only \
-        --cap-drop=ALL \
-        --security-opt=no-new-privileges:true \
-        --memory=128m \
-        --pids-limit=64 \
-        "${proxy_env[@]}" \
-        "$EGRESS_PROXY_IMAGE" >/dev/null
+    (
+        export UPSTREAM_HTTP_PROXY="$upstream_http" UPSTREAM_HTTPS_PROXY="$upstream_https"
+        "$RUNTIME" create \
+            --name "$EGRESS_PROXY_CONTAINER" \
+            --network "$EGRESS_EXT_NET" \
+            --read-only \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            --memory=128m \
+            --pids-limit=64 \
+            "${proxy_env[@]}" \
+            "$EGRESS_PROXY_IMAGE" >/dev/null
+    )
 
     "$RUNTIME" network connect "$EGRESS_INT_NET" "$EGRESS_PROXY_CONTAINER" >/dev/null
     "$RUNTIME" start "$EGRESS_PROXY_CONTAINER" >/dev/null
@@ -400,8 +443,14 @@ egress_start() {
     # of where Maven or ./mvnw is installed, and merges with user settings.xml).
     _egress_write_maven_settings "$proxy_ip" "$EGRESS_PROXY_PORT"
 
+    # The agent only ever talks to the proxy by IP. Point its upstream DNS at
+    # the proxy (which serves no DNS) so the runtime's resolver has nowhere to
+    # forward external lookups: that closes DNS tunnelling out of the internal
+    # network on runtimes that forward such queries from the host side
+    # (Docker before 26.0 / CVE-2024-29018, older Podman DNS plugins).
     EGRESS_DOCKER_ARGS=(
         --network "$EGRESS_INT_NET"
+        --dns "$proxy_ip"
         -e "HTTP_PROXY=$proxy_url"
         -e "HTTPS_PROXY=$proxy_url"
         -e "http_proxy=$proxy_url"
@@ -441,7 +490,9 @@ egress_cleanup() {
 
     if [ -n "$EGRESS_PROXY_CONTAINER" ]; then
         local proxy_logs=""
-        proxy_logs=$("$RUNTIME" logs "$EGRESS_PROXY_CONTAINER" 2>&1 || true)
+        # Request targets come from inside the sandbox: drop control bytes
+        # before any of the log reaches the user's terminal.
+        proxy_logs=$("$RUNTIME" logs "$EGRESS_PROXY_CONTAINER" 2>&1 | LC_ALL=C tr -d '\000-\010\013-\037\177' || true)
 
         if [ "$log_egress" -eq 1 ] && [ -n "$proxy_logs" ]; then
             echo >&2

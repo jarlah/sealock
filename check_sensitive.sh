@@ -47,7 +47,10 @@ check_sensitive_files() {
         "terraform.tfvars.example"
     )
 
+    # -H: follow a symlink given as the directory itself (the container
+    # runtime resolves it when mounting), but never symlinks found inside.
     local find_args=(
+        -H
         "$dir"
         -maxdepth 4
     )

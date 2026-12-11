@@ -135,7 +135,7 @@
         "name": "How does Sealock prevent an autonomous coding agent from bypassing HTTP_PROXY?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "In the default restricted mode, Sealock attaches the agent container only to a per-session --internal bridge network with no external route and no external DNS. Raw sockets, curl --noproxy '*', and direct DNS queries cannot leave the container. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP."
+          "text": "In the default restricted mode, Sealock attaches the agent container only to a per-session --internal bridge network with no external route and no external DNS. Raw sockets, curl --noproxy '*', and direct DNS queries cannot leave the container, and on Docker Engine 28+ and rootless Podman the sandbox has no route to services listening on the host either. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP."
         }
       },
       {
@@ -893,7 +893,7 @@ sealock -a claude --herdr --allow github</code></pre>
           <details class="faq-item" open>
             <summary>How does Sealock prevent an autonomous coding agent from bypassing HTTP_PROXY?</summary>
             <div class="faq-answer">
-              In the default restricted mode, Sealock attaches the agent container only to a per-session <code>--internal</code> bridge network with no external route and no external DNS. Raw sockets, <code>curl --noproxy '*'</code>, and direct DNS queries cannot leave the container. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP.
+              In the default restricted mode, Sealock attaches the agent container only to a per-session <code>--internal</code> bridge network with no external route and no external DNS. Raw sockets, <code>curl --noproxy '*'</code>, and direct DNS queries cannot leave the container, and on Docker Engine 28+ and rootless Podman the sandbox has no route to services listening on the host either. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP.
             </div>
           </details>
 
