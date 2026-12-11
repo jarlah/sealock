@@ -5,7 +5,7 @@ Guide for coding agents working in the **Sealock** repository.
 ## Overview
 
 Sealock is a network-locked container sandbox CLI (`./sealock`) for running autonomous coding agents (`claude`, `codex`, `gemini`, `antigravity`, `opencode`, `aider`) with:
-- Filesystem isolation (target workspace mounted at `/app`, optional `:ro`, pre-mount secret scan)
+- Filesystem isolation (target workspace mounted at `/app`, optional `:ro`, pre-mount secret scan, unsafe mount target refusal, git hook/config tamper report on exit)
 - Default-deny outbound egress allowlisting via a hardened sidecar HTTP/HTTPS CONNECT proxy on an `--internal` network
 - Strict credential isolation (`--auth env` by default, `none` for `-c`, opt-in minimal `--auth host`)
 - Composable language toolchain layers (`elixir`, `java`, `node`, `rust`)
@@ -18,6 +18,7 @@ Sealock is a network-locked container sandbox CLI (`./sealock`) for running auto
 sealock                           # Main Bash CLI entrypoint (symlink-safe)
 install.sh                        # POSIX sh curl|sh installer (MUST stay identical to docs/install.sh)
 check_sensitive.sh                # Pre-mount workspace secret scanner
+workspace_guard.sh                # Unsafe mount target checks & git hook/config tamper report on exit
 agents/                           # Agent plugins (<name>.sh)
 egress/
   egress.sh                       # Preset expansion, allowlist validation, sidecar proxy & network lifecycle
@@ -36,7 +37,7 @@ dockerfiles/
   agents/<name>.Dockerfile        # Agent base images (sealock-<agent>)
   toolchains/<name>.Dockerfile    # Toolchain layer images (sealock-<agent>-<toolchain>)
 tests/
-  test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh, splash tests
+  test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh, splash, workspace guard & egress isolation tests
   test_egress_proxy.mjs           # Node test suite for egress/proxy.mjs (rules, SSRF, HTTP/CONNECT, upstream chaining)
 docs/                             # Static GitHub Pages landing page + mirrored docs/install.sh
   media/                          # Terminal recordings (MP4/WebM + poster PNG) embedded in the landing page
@@ -79,8 +80,16 @@ Security rules for plugins:
 ### Egress Proxy (`egress/`)
 
 - In `--net restricted` (default), `egress_start` creates a per-session `--internal` network (agent + proxy) and an external bridge network (proxy only). The agent container has no direct route or external DNS.
+- The agent network must also keep the host out of reach: on Docker it is created with `gateway_mode_ipv4/ipv6=isolated` (Engine 28+; otherwise the bridge has a host address and every host service on `0.0.0.0` is reachable from the sandbox), with a plain `--internal` network plus an `_egress_warn` as the fallback. The agent container gets `--dns <proxy ip>` so the runtime's resolver has no upstream to forward external lookups to.
+- Anything that originates inside the sandbox and is printed on the host (proxy log lines, blocked-host summary, workspace paths) must have control bytes stripped first. Secrets for the proxy container (upstream proxy URLs) are forwarded by name only, like agent credentials.
 - `egress/proxy.mjs` is zero-dependency Node.js ESM enforcing default-deny host rules, default port restriction (80/443 unless `:port`), DNS-first SSRF/rebinding checks (unwrapping `::ffff:` IPv4-mapped IPv6, blocking loopback/link-local/metadata always, blocking RFC1918/CGNAT/ULA unless `--allow-private`), Host-header normalization, and optional upstream corporate proxy chaining.
 - Container proxy wiring injects `HTTP_PROXY`/`HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1`, `GRADLE_OPTS`, `MAVEN_OPTS`, and `MAVEN_ARGS=-gs /tmp/egress-maven-settings.xml`.
+
+### Workspace Guards (`workspace_guard.sh`)
+
+- The mounted workspace is the sandbox's only write path to the host. `guard_check_mount_target` refuses `/`, `$HOME` and parents of `$HOME` (override: `--allow-unsafe-dir`) and asks for confirmation (aborting without a TTY) before a writable mount that contains `SCRIPT_DIR`.
+- `guard_git_snapshot` runs before the session for writable mounts and `guard_git_report` runs from the `cleanup` trap once the container has started. It lists added/modified/removed `.git/config`, `config.worktree`, `hooks/*`, `info/attributes` and `.git` pointer files across nested repositories. It never follows symlinks (the agent controls them) and hashes with SHA-256.
+- Keep both Bash 3.2 compatible (no associative arrays, no `mapfile`).
 
 ### Herdr (`herdr/`)
 
@@ -107,12 +116,12 @@ Run all checks locally before finishing changes (matches `.github/workflows/smok
 
 ```sh
 # 1. ShellCheck (exact CI invocations)
-shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
+shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh workspace_guard.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
 shellcheck -s sh install.sh docs/install.sh
 shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh splash/splash.sh
 shellcheck tools/record-demo/record-demo.sh tools/record-demo/sim-runtime
 
-# 2. CLI, presets, sensitive-file scanner, plugin auth isolation, Herdr & install.sh tests
+# 2. CLI, presets, sensitive-file scanner, workspace guards, plugin auth isolation, Herdr & install.sh tests
 ./tests/test_cli.sh
 
 # 3. Egress proxy unit & live HTTP/CONNECT/SSRF integration tests

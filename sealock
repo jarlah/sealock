@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-TARGET_DIR=$(pwd)
+TARGET_DIR=$(pwd -P)
 READONLY=""
 AGENT="claude"
 TOOLCHAIN_ARGS=()
@@ -17,6 +17,7 @@ ALLOW_PRIVATE=0
 NO_AGENT_HOSTS=0
 LOG_EGRESS=0
 NO_BUILD=0
+ALLOW_UNSAFE_DIR=0
 HERDR_MODE_RAW="${SEALOCK_HERDR:-}"
 HERDR_MODE=0
 HERDR_EXPLICIT=0
@@ -46,6 +47,8 @@ RUNTIME="${RUNTIME:-docker}"
 
 # shellcheck source=check_sensitive.sh
 source "$SCRIPT_DIR/check_sensitive.sh"
+# shellcheck source=workspace_guard.sh
+source "$SCRIPT_DIR/workspace_guard.sh"
 # shellcheck source=egress/egress.sh
 source "$SCRIPT_DIR/egress/egress.sh"
 # shellcheck source=herdr/herdr.sh
@@ -72,6 +75,8 @@ _print_usage() {
     list_values "$AGENT_DOCKERFILES_DIR" "Dockerfile"
     echo "  -d, --dir <path>         Directory to mount at /app (default: current directory)"
     echo "  -r, --readonly           Mount working directory read-only"
+    echo "      --allow-unsafe-dir   Mount the directory even if it is /, your home directory"
+    echo "                           (or a parent of it), or contains sealock itself"
     echo "  -t, --toolchain <name>   Language toolchain (default: base). Repeatable and"
     echo "                           comma-separated to stack multiple (e.g. -t java,node). Available:"
     echo "          - base"
@@ -160,6 +165,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         -r|--readonly)
             READONLY=":ro"
+            shift
+            ;;
+        --allow-unsafe-dir)
+            ALLOW_UNSAFE_DIR=1
             shift
             ;;
         -t|--toolchain)
@@ -398,6 +407,7 @@ if [ "$HERDR_MODE" -eq 1 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
     exit 1
 fi
 
+guard_check_mount_target "$TARGET_DIR" "$READONLY" "$SCRIPT_DIR" "$ALLOW_UNSAFE_DIR" || exit 1
 check_sensitive_files "$TARGET_DIR" "$AGENT" || exit 1
 
 # Agent plugin contract:
@@ -420,10 +430,21 @@ TMP_AGENT_CONFIG=""
 # shellcheck source=/dev/null
 source "$AGENT_PLUGIN"
 
+# Fingerprint of the workspace's git config and hooks, compared on exit.
+GIT_SNAPSHOT=""
+SANDBOX_STARTED=0
+
 cleanup() {
     local rc=$?
     splash_abort "$rc" || true
     egress_cleanup "$LOG_EGRESS" || true
+    if [ -n "$GIT_SNAPSHOT" ]; then
+        if [ "$SANDBOX_STARTED" -eq 1 ]; then
+            guard_git_report "$TARGET_DIR" "$GIT_SNAPSHOT" || true
+        fi
+        rm -f "$GIT_SNAPSHOT"
+        GIT_SNAPSHOT=""
+    fi
     herdr_cleanup || true
     if declare -F agent_cleanup >/dev/null; then
         agent_cleanup || true
@@ -433,6 +454,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# A writable workspace lets the agent plant git hooks or config that the host
+# runs later; remember what is there now so the exit report can show changes.
+if [ -z "$READONLY" ]; then
+    GIT_SNAPSHOT=$(mktemp)
+    guard_git_snapshot "$TARGET_DIR" "$GIT_SNAPSHOT"
+fi
 
 agent_prepare_mounts
 if [ "$HERDR_MODE" -eq 1 ]; then
@@ -614,6 +642,7 @@ else
     fi
 fi
 
+SANDBOX_STARTED=1
 "$RUNTIME" run \
     ${TTY_ARGS[@]+"${TTY_ARGS[@]}"} \
     --rm \

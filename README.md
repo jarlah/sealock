@@ -8,8 +8,8 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 
 ## Why
 
-- **Filesystem isolation** — only the target directory is mounted at `/app` (optionally read-only with `-r`), and the workspace is scanned for common secret files (`.env`, private keys, `*.tfvars`, `kubeconfig`, etc.) before mounting.
-- **Outbound network allowlisting by default** — the agent container runs on an isolated `--internal` network with no direct internet route or external DNS. All outbound traffic goes through a hardened sidecar allowlisting HTTP/HTTPS proxy permitting only the agent's API endpoints plus any hosts or presets you explicitly allow (`--allow maven`, `--allow hexpm`, `--allow repo.example.com`, etc.).
+- **Filesystem isolation** — only the target directory is mounted at `/app` (optionally read-only with `-r`), and the workspace is scanned for common secret files (`.env`, private keys, `*.tfvars`, `kubeconfig`, etc.) before mounting. Sealock refuses to mount `/`, your home directory or a parent of it, and reports on exit if the session changed any git hook or git config in the workspace (see [Workspace Guards](#workspace-guards)).
+- **Outbound network allowlisting by default** — the agent container runs on an isolated `--internal` network with no direct internet route, no external DNS, and (on Docker Engine 28+ and rootless Podman) no route to services on the host. All outbound traffic goes through a hardened sidecar allowlisting HTTP/HTTPS proxy permitting only the agent's API endpoints plus any hosts or presets you explicitly allow (`--allow maven`, `--allow hexpm`, `--allow repo.example.com`, etc.).
 - **Safe credential handling** — host login files are **never copied automatically**. By default (`--auth env`), only explicit API key environment variables are forwarded (passed by name so secrets never appear in `ps`). Host login reuse requires explicit opt-in (`--auth host`), copying only strictly allowlisted auth files into `0700`/`0600` throwaway copies deleted on exit.
 - **Hardened containers** — non-root user mapped to your host UID/GID, `--init`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
 - **Per-session toolchains** — layer one or more toolchains (Elixir, Java/Maven, Node 20, Rust) onto any agent (e.g. `-t java,node` or `-t elixir -t rust`) without polluting the host.
@@ -17,7 +17,7 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 
 ## Requirements
 
-- Docker (Docker Engine, rootless Docker, Docker Desktop) or rootless Podman (via a `docker` compatibility alias or `RUNTIME=podman`)
+- Docker (Docker Engine, rootless Docker, Docker Desktop) or rootless Podman (via a `docker` compatibility alias or `RUNTIME=podman`). Docker Engine 28 or newer is recommended: older engines cannot keep host services out of the sandbox network (see [Outbound Access Control](#outbound-access-control)).
 - Bash
 
 ## Install
@@ -51,6 +51,7 @@ sealock [options]
 | `-a`, `--agent <name>` | Agent to run (see [Agents](#agents)) | `claude` |
 | `-d`, `--dir <path>` | Working directory mounted at `/app` | current directory |
 | `-r`, `--readonly` | Mount the working directory read-only | off |
+| `--allow-unsafe-dir` | Mount the directory even if it is `/`, your home directory (or a parent of it), or contains Sealock itself (see [Workspace Guards](#workspace-guards)) | off |
 | `-t`, `--toolchain <name>` | Language toolchain(s), repeatable and comma-separated (e.g. `-t java,node`; see [Toolchains](#toolchains)) | `base` |
 | `-c`, `--command <cmd>` | Run a shell command non-interactively (overrides agent CMD) | — |
 | `-p`, `--prompt <text>` | Send a single prompt to the agent non-interactively, then exit | — |
@@ -118,12 +119,13 @@ While Sealock builds images and starts the egress proxy, the container runtime's
 
 In the default `restricted` mode:
 
-1. A per-session `--internal` bridge network is created and attached to the agent container. Because `--internal` networks have no external route and no external DNS, raw sockets, `curl --noproxy '*'`, and direct DNS lookups cannot escape the container.
+1. A per-session `--internal` bridge network is created and attached to the agent container. Because `--internal` networks have no external route and no external DNS, raw sockets, `curl --noproxy '*'`, and direct DNS lookups cannot escape the container. The agent's upstream DNS is pointed at the proxy (which serves no DNS), so lookups cannot be tunnelled out through the runtime's resolver either.
+   - **Host services** — on Docker the bridge of an `--internal` network normally still has an address on the host, which would let the sandbox reach anything on the host that listens on `0.0.0.0`. Sealock creates the network in Docker's `isolated` gateway mode (Docker Engine 28+) so the host has no address there. On older Docker engines Sealock prints a warning at startup instead; upgrade Docker or use `--net none` if host services must stay out of reach. Rootless Podman keeps the bridge in its own network namespace.
 2. A hardened sidecar proxy (`sealock-egress-proxy`, read-only rootfs, non-root, `--cap-drop=ALL`, 128 MB memory cap) runs on both the internal network and a per-session external bridge network.
 3. The agent container receives `HTTP_PROXY` / `HTTPS_PROXY` (plus `NODE_USE_ENV_PROXY=1`, `GRADLE_OPTS`, `MAVEN_OPTS`, and a portable `MAVEN_ARGS=-gs /tmp/egress-maven-settings.xml` so `mvn` and `./mvnw` work out of the box regardless of Maven's install location).
 4. The proxy enforces:
    - **Exact, wildcard, and port rules** — rules without `:port` allow only TCP `80` and `443`; explicit `host:port` rules allow only that port. `*.example.com` matches subdomains only; `.example.com` matches both apex and subdomains.
-   - **SSRF & DNS-rebinding defense** — resolves DNS first, validates every returned IP (including unwrapping IPv4-mapped IPv6 addresses like `::ffff:169.254.169.254`), blocks loopback/link-local/cloud metadata IPs unconditionally (unless literally allowlisted by IP), blocks private RFC1918/CGNAT/ULA IPs unless `--allow-private` is passed, and connects directly to the verified IP.
+   - **SSRF & DNS-rebinding defense** — resolves DNS first, validates every returned IP (judging IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 addresses such as `::ffff:169.254.169.254` or `64:ff9b::a9fe:a9fe` by the IPv4 address they embed), blocks loopback/link-local/cloud metadata IPs unconditionally (unless literally allowlisted by IP; this includes metadata endpoints inside private or public ranges such as `100.100.100.200`, `168.63.129.16` and `fd00:ec2::254`), blocks private RFC1918/CGNAT/ULA and other non-global IPs unless `--allow-private` is passed, and connects directly to the verified IP.
    - **Corporate upstream proxy support** — if the host sets `HTTP_PROXY` or `HTTPS_PROXY`, the egress proxy chains allowed requests through it.
    - **Actionable feedback** — if any outbound request is blocked during a session, a concise summary of blocked hosts is printed on exit so you know exactly what to add with `--allow`.
 
@@ -145,6 +147,25 @@ Presets live in [egress/presets.conf](egress/presets.conf). Run `./sealock --lis
 | `nuget` | `api.nuget.org`, `globalcdn.nuget.org` |
 | `rubygems` | `rubygems.org`, `index.rubygems.org` |
 | `apt` | `deb.debian.org`, `security.debian.org` |
+
+## Workspace Guards
+
+The mounted directory is the one part of the host the agent can write to, so it is also the way back out of the sandbox: whatever the agent leaves there and the host later executes runs with your full account.
+
+- **Unsafe mount targets are refused.** Sealock mounts the current directory by default. If that (or `-d`) is `/`, your home directory, or a parent of it, the agent would get your SSH keys, shell startup files and every other project, so Sealock exits with an error. Pass `--allow-unsafe-dir` if you really mean it.
+- **Mounting Sealock itself asks first.** If the directory contains the Sealock installation (for example when working on a Sealock checkout), a writable mount lets the agent rewrite the sandbox scripts that your next `sealock` run executes on the host. Sealock asks for confirmation, and aborts when there is no TTY. `-r` or `--allow-unsafe-dir` skips the question.
+- **Git hooks and config are watched.** Git runs hooks, `core.hooksPath`, `core.fsmonitor`, filters and similar settings on the host, and none of them show up in `git diff`. Before a writable session Sealock fingerprints every `.git/config`, `.git/hooks/*`, `.git/info/attributes` and gitdir pointer in the workspace (including nested repositories, submodules and worktrees), and on exit it lists everything that was added, modified or removed:
+
+  ```
+  Warning: git configuration or hooks changed during this session in /home/me/project:
+    modified  .git/config
+    added     .git/hooks/pre-commit
+  Git runs these on the host (outside the sandbox) the next time it is used there. Review them before running git in this directory.
+  ```
+
+  This is detection, not prevention: ordinary commands such as `git push -u` or `git remote add` also edit `.git/config` and will be listed. Use `-r` when the agent does not need to write at all.
+
+What the guards do not cover: everything else in the workspace that you run yourself later (build scripts, `Makefile`s, `package.json` scripts, `mix.exs`, `.envrc`, editor tasks, in-tree hook directories such as `.husky/`). Those are ordinary changes that show up in `git diff`; review the agent's work before running it on the host. Likewise, any host you allow is a place data can be sent to (`--allow github` permits pushing to any repository the agent can authenticate against).
 
 ## Credential Security
 
@@ -257,7 +278,7 @@ Keep the uid-1000 `node` user at `/home/node` intact so bind mounts stay host-ow
 ## Testing
 
 ```sh
-# CLI, presets, sensitive-file scanner, and plugin auth-isolation unit tests
+# CLI, presets, sensitive-file scanner, workspace guards, and plugin auth-isolation unit tests
 ./tests/test_cli.sh
 
 # Egress proxy unit and live HTTP/CONNECT/SSRF/upstream integration tests
@@ -270,6 +291,7 @@ node --test tests/test_egress_proxy.mjs
 sealock                           # main CLI entrypoint
 install.sh                        # one-line local curl | sh installer
 check_sensitive.sh                # pre-mount workspace secret scanner
+workspace_guard.sh                # unsafe mount target checks & git hook/config tamper report
 egress/
   egress.sh                       # preset expansion, sidecar proxy & internal network lifecycle
   presets.conf                    # built-in named outbound host presets
