@@ -8,6 +8,7 @@
 #          throwaway mount removed on exit.
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(codex --dangerously-bypass-approvals-and-sandbox)
 
 AGENT_DEFAULT_HOSTS=(
     "api.openai.com"

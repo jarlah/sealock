@@ -10,6 +10,7 @@
 #          into 0700/0600 throwaway mounts removed on exit.
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(opencode --auto)
 
 # Fallback host allowlist when no specific provider keys are set or when
 # host config/auth may reference any provider.

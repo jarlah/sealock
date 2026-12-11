@@ -8,6 +8,7 @@
 #          ~/.aider.conf.yml if present.
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(aider --yes-always)
 
 # Default fallback when no specific provider key env vars are set (or when
 # ~/.aider.conf.yml may select any provider).

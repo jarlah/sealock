@@ -1,0 +1,15 @@
+# Container-friendly default Herdr configuration for Sealock.
+
+onboarding = false
+
+[terminal]
+default_shell = "/bin/bash"
+
+[update]
+# Disabled so Herdr does not attempt background requests to herdr.dev under
+# Sealock's default restricted egress policy.
+version_check = false
+manifest_check = false
+
+[ui.sound]
+enabled = false

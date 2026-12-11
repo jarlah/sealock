@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1829"/>
+      <stop offset="100%" stop-color="#060c16"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="12" stroke="url(#accent)" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Shackle / lock chamber arch -->
+  <path d="M21 28V22C21 15.925 25.925 11 32 11C38.075 11 43 15.925 43 22V28" stroke="url(#accent)" stroke-width="4" stroke-linecap="round"/>
+  <!-- Lock body -->
+  <rect x="14" y="27" width="36" height="25" rx="6" fill="#0d2238" stroke="url(#accent)" stroke-width="3"/>
+  <!-- Maritime sea-lock wave gate lines inside -->
+  <path d="M21 37C24 34.5 27 34.5 30 37C33 39.5 36 39.5 39 37C41 35.4 42.3 35.1 43.5 35.6" stroke="#22d3ee" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M21 44C24 41.5 27 41.5 30 44C33 46.5 36 46.5 39 44C41 42.4 42.3 42.1 43.5 42.6" stroke="#34d399" stroke-width="2.6" stroke-linecap="round"/>
+</svg>

@@ -1,3 +1,6 @@
+ARG HERDR_IMAGE=sealock-herdr
+FROM ${HERDR_IMAGE} AS herdr-src
+
 FROM docker.io/library/python:3.12-slim
 
 RUN apt-get update \
@@ -12,6 +15,12 @@ RUN groupadd -g 1000 node \
     && mkdir -p /app && chown node:node /app
 
 RUN pip install --no-cache-dir --break-system-packages aider-chat
+
+COPY --from=herdr-src /usr/local/bin/herdr /usr/local/bin/herdr
+COPY --from=herdr-src /usr/local/bin/sealock-herdr-launch /usr/local/bin/sealock-herdr-launch
+COPY --from=herdr-src /usr/local/bin/sealock-agent /usr/local/bin/sealock-agent
+COPY --from=herdr-src /etc/sealock/herdr-config.toml /home/node/.config/herdr/config.toml
+RUN chmod -R 777 /home/node/.config
 
 USER node
 WORKDIR /app

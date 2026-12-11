@@ -15,8 +15,9 @@ jobs:
 
       - name: ShellCheck
         run: |
-          shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh tests/test_cli.sh
-          shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh
+          shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
+          shellcheck -s sh install.sh docs/install.sh
+          shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh
 
       - name: CLI & plugin unit tests
         run: ./tests/test_cli.sh
@@ -119,7 +120,7 @@ jobs:
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \
             --net none \
-            -c "$cli"
+            -c "$cli && herdr --version && herdr config check"
 
       - name: Smoke-test toolchain
         if: matrix.toolchain != 'base'
@@ -135,4 +136,4 @@ jobs:
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \
             --net none \
-            -c "$cli"
+            -c "$cli && herdr --version && herdr config check"

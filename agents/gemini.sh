@@ -8,6 +8,7 @@
 #          tmp/, or history/) into a 0700/0600 throwaway mount removed on exit.
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(gemini --yolo)
 
 AGENT_DEFAULT_HOSTS=(
     "generativelanguage.googleapis.com"

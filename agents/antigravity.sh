@@ -14,6 +14,7 @@
 #          interactive URL login flow (or GEMINI_API_KEY / GCP ADC).
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(agy --dangerously-skip-permissions)
 
 # Official Antigravity endpoints (personal OAuth, Gemini API, and Gemini Enterprise).
 # Note: intentionally omits storage.googleapis.com and auto-updater endpoints to

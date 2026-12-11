@@ -1,0 +1,21 @@
+{
+  "name": "Sealock",
+  "short_name": "Sealock",
+  "description": "Network-locked container sandbox for autonomous AI coding agents with Herdr multi-agent workspaces.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#050a11",
+  "theme_color": "#050a11",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

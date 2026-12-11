@@ -17,6 +17,10 @@ ALLOW_PRIVATE=0
 NO_AGENT_HOSTS=0
 LOG_EGRESS=0
 NO_BUILD=0
+HERDR_MODE_RAW="${SEALOCK_HERDR:-}"
+HERDR_MODE=0
+HERDR_EXPLICIT=0
+HERDR_CLI_SET=0
 
 _resolve_script_dir() {
     local src="${BASH_SOURCE[0]}"
@@ -41,6 +45,8 @@ RUNTIME="${RUNTIME:-docker}"
 source "$SCRIPT_DIR/check_sensitive.sh"
 # shellcheck source=egress/egress.sh
 source "$SCRIPT_DIR/egress/egress.sh"
+# shellcheck source=herdr/herdr.sh
+source "$SCRIPT_DIR/herdr/herdr.sh"
 
 list_values() {
     local dir="$1"
@@ -66,6 +72,8 @@ _print_usage() {
     list_values "$TOOLCHAINS_DIR" "Dockerfile"
     echo "  -c, --command <cmd>      Run a shell command non-interactively (overrides agent CMD)"
     echo "  -p, --prompt <text>      Send a single prompt to the agent non-interactively"
+    echo "      --herdr              Launch interactive Herdr workspace (auto-starts agent in pane 1)"
+    echo "      --no-herdr           Disable Herdr even if SEALOCK_HERDR is set"
     echo
     echo "Outbound network limits:"
     echo "  -n, --net <mode>         Outbound policy: restricted (default), none, unrestricted"
@@ -90,6 +98,7 @@ _print_usage() {
     echo "  SEALOCK_NET    Default outbound network mode (overridden by --net; legacy: AGENT_NET)"
     echo "  SEALOCK_ALLOW  Comma-separated extra outbound hosts/presets (combined with --allow; legacy: AGENT_ALLOW)"
     echo "  SEALOCK_AUTH   Default credential mode (overridden by --auth; legacy: AGENT_AUTH)"
+    echo "  SEALOCK_HERDR  Set to 1/true to launch Herdr by default for interactive sessions"
 }
 
 usage() {
@@ -228,6 +237,18 @@ while [ "$#" -gt 0 ]; do
             NO_BUILD=1
             shift
             ;;
+        --herdr)
+            HERDR_MODE=1
+            HERDR_EXPLICIT=1
+            HERDR_CLI_SET=1
+            shift
+            ;;
+        --no-herdr)
+            HERDR_MODE=0
+            HERDR_EXPLICIT=0
+            HERDR_CLI_SET=1
+            shift
+            ;;
         -h|--help)
             usage 0
             ;;
@@ -245,6 +266,18 @@ done
 if [ -n "$COMMAND" ] && [ -n "$PROMPT" ]; then
     echo "Error: -c/--command and -p/--prompt cannot be used together" >&2
     usage 1
+fi
+
+if [ "$HERDR_CLI_SET" -eq 0 ]; then
+    HERDR_MODE=$(herdr_parse_bool "$HERDR_MODE_RAW" "SEALOCK_HERDR") || usage 1
+fi
+
+if [ -n "$COMMAND" ] || [ -n "$PROMPT" ]; then
+    if [ "$HERDR_EXPLICIT" -eq 1 ]; then
+        echo "Error: --herdr cannot be used with -c/--command or -p/--prompt" >&2
+        usage 1
+    fi
+    HERDR_MODE=0
 fi
 
 case "$NET_MODE" in
@@ -295,16 +328,22 @@ if [ "$TOOLCHAIN" != "base" ]; then
     fi
 fi
 
+if [ "$HERDR_MODE" -eq 1 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
+    echo "Error: --herdr requires an interactive terminal (TTY)" >&2
+    exit 1
+fi
+
 check_sensitive_files "$TARGET_DIR" "$AGENT" || exit 1
 
 # Agent plugin contract:
-#   - Sets AGENT_CONTAINER_HOME and AGENT_DEFAULT_HOSTS=(...)
+#   - Sets AGENT_CONTAINER_HOME, AGENT_CMD=(...), and AGENT_DEFAULT_HOSTS=(...)
 #   - Defines agent_prepare_mounts (reads AGENT_AUTH_MODE, populates AGENT_DOCKER_ARGS)
 #   - Defines agent_cleanup
 #   - Optionally defines agent_prompt_argv "$prompt" (populates AGENT_PROMPT_ARGV)
 AGENT_CONTAINER_HOME="/home/node"
 # shellcheck disable=SC2034 # Used by sourced agent plugins
 AGENT_AUTH_MODE="$AUTH_MODE"
+AGENT_CMD=()
 AGENT_DOCKER_ARGS=()
 AGENT_PROMPT_ARGV=()
 AGENT_DEFAULT_HOSTS=()
@@ -319,6 +358,7 @@ source "$AGENT_PLUGIN"
 cleanup() {
     local rc=$?
     egress_cleanup "$LOG_EGRESS" || true
+    herdr_cleanup || true
     if declare -F agent_cleanup >/dev/null; then
         agent_cleanup || true
     fi
@@ -329,6 +369,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 agent_prepare_mounts
+if [ "$HERDR_MODE" -eq 1 ]; then
+    herdr_prepare_mounts "$AUTH_MODE" "$AGENT_CONTAINER_HOME"
+fi
 
 # Resolve and validate the outbound allowlist before building/running anything
 # so invalid hostnames or missing allow-files fail fast.
@@ -356,15 +399,36 @@ if [ "$TOOLCHAIN" != "base" ]; then
     IMAGE_TAG="${AGENT_BASE_IMAGE}-${TOOLCHAIN}"
 fi
 
+IS_PODMAN=0
+RUNTIME_VERSION_OUTPUT=$("$RUNTIME" --version 2>&1 || true)
+if [[ "$RUNTIME_VERSION_OUTPUT" == *[Pp]odman* ]]; then
+    IS_PODMAN=1
+fi
+
 if [ "$NO_BUILD" -eq 0 ]; then
+    herdr_build_image
+
+    HERDR_BUILD_REF="$HERDR_IMAGE"
+    BASE_BUILD_REF="$AGENT_BASE_IMAGE"
+    if [ "$IS_PODMAN" -eq 1 ]; then
+        # Fully qualify local image refs on Podman so hosts with enforcing
+        # short-name resolution never prompt interactively during build.
+        HERDR_BUILD_REF="localhost/$HERDR_IMAGE"
+        BASE_BUILD_REF="localhost/$AGENT_BASE_IMAGE"
+    fi
+
     echo "Building $AGENT_BASE_IMAGE..."
-    "$RUNTIME" build -t "$AGENT_BASE_IMAGE" -f "$AGENT_DOCKERFILE" "$AGENT_DOCKERFILES_DIR"
+    "$RUNTIME" build \
+        -t "$AGENT_BASE_IMAGE" \
+        --build-arg "HERDR_IMAGE=$HERDR_BUILD_REF" \
+        -f "$AGENT_DOCKERFILE" \
+        "$AGENT_DOCKERFILES_DIR"
 
     if [ "$TOOLCHAIN" != "base" ]; then
         echo "Building $IMAGE_TAG..."
         "$RUNTIME" build \
             -t "$IMAGE_TAG" \
-            --build-arg "BASE_IMAGE=$AGENT_BASE_IMAGE" \
+            --build-arg "BASE_IMAGE=$BASE_BUILD_REF" \
             -f "$TOOLCHAIN_DOCKERFILE" \
             "$TOOLCHAINS_DIR"
     fi
@@ -385,11 +449,14 @@ case "$NET_MODE" in
         ;;
 esac
 
-echo "Starting $AGENT ($TOOLCHAIN) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
+HERDR_LABEL=""
+if [ "$HERDR_MODE" -eq 1 ]; then
+    HERDR_LABEL=", herdr"
+fi
+echo "Starting $AGENT ($TOOLCHAIN$HERDR_LABEL) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
 
 USER_ARGS=(--user "$(id -u):$(id -g)")
-RUNTIME_VERSION_OUTPUT=$("$RUNTIME" --version 2>&1 || true)
-if [[ "$RUNTIME_VERSION_OUTPUT" == *[Pp]odman* ]]; then
+if [ "$IS_PODMAN" -eq 1 ]; then
     # Rootless podman: map container uid/gid 1000 to host user so bind-mounted
     # files keep host ownership. Passing --user with host IDs breaks setgroups
     # in the user namespace.
@@ -402,7 +469,8 @@ if [[ "$RUNTIME_VERSION_OUTPUT" == *[Pp]odman* ]]; then
 fi
 
 # Mode-dependent argv: interactive (default) attaches TTY when available and
-# runs the image's CMD; -c runs a shell command via sh; -p invokes the agent's
+# runs the image's CMD; --herdr boots Herdr in /app and auto-starts the agent
+# in pane 1; -c runs a shell command via sh; -p invokes the agent's
 # non-interactive prompt argv. Both non-interactive modes drop the TTY.
 TTY_ARGS=()
 RUN_OVERRIDE=("$IMAGE_TAG")
@@ -415,6 +483,9 @@ elif [ -n "$PROMPT" ]; then
     fi
     agent_prompt_argv "$PROMPT"
     RUN_OVERRIDE=("$IMAGE_TAG" "${AGENT_PROMPT_ARGV[@]}")
+elif [ "$HERDR_MODE" -eq 1 ]; then
+    TTY_ARGS=(-it)
+    RUN_OVERRIDE=(--entrypoint sealock-herdr-launch "$IMAGE_TAG" ${AGENT_CMD[@]+"${AGENT_CMD[@]}"})
 else
     if [ -t 0 ] && [ -t 1 ]; then
         TTY_ARGS=(-it)
@@ -434,5 +505,6 @@ fi
     ${NET_DOCKER_ARGS[@]+"${NET_DOCKER_ARGS[@]}"} \
     -v "$TARGET_DIR:/app$READONLY" \
     ${AGENT_DOCKER_ARGS[@]+"${AGENT_DOCKER_ARGS[@]}"} \
+    ${HERDR_DOCKER_ARGS[@]+"${HERDR_DOCKER_ARGS[@]}"} \
     --workdir /app \
     "${RUN_OVERRIDE[@]}"

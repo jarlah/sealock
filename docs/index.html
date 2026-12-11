@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sealock — Network-Locked Container Sandbox for Autonomous Coding Agents</title>
+  <meta name="description" content="Run Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, and Aider in autonomous mode inside a disposable, egress-allowlisted Docker or Podman sandbox with Herdr multi-agent workspaces.">
+  <meta name="keywords" content="sealock, coding agent sandbox, AI agent sandbox, Claude Code sandbox, OpenAI Codex sandbox, Gemini CLI container, Antigravity CLI, OpenCode, Aider, egress proxy, container allowlist, SSRF protection, DNS rebinding defense, Docker sandbox, rootless Podman, Herdr, multi-agent workspace, autonomous coding agents">
+  <meta name="author" content="jarlah">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="theme-color" content="#050a11">
+
+  <!-- Swap https://jarlah.github.io/sealock/ to https://sealock.ai/ or https://sealockai.com/ once your custom domain is live (and add docs/CNAME). -->
+  <link rel="canonical" href="https://jarlah.github.io/sealock/">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Sealock — Network-Locked Sandbox for Autonomous Coding Agents">
+  <meta property="og:description" content="Run Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, and Aider at full speed inside a disposable, egress-allowlisted container sandbox with Herdr multi-agent workspaces.">
+  <meta property="og:url" content="https://jarlah.github.io/sealock/">
+  <meta property="og:site_name" content="Sealock">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:image" content="https://jarlah.github.io/sealock/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Sealock — Network-locked container sandbox for autonomous coding agents">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Sealock — Network-Locked Sandbox for Autonomous Coding Agents">
+  <meta name="twitter:description" content="Disposable, egress-allowlisted container sandbox for Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, and Aider — with Herdr multi-agent workspaces.">
+  <meta name="twitter:image" content="https://jarlah.github.io/sealock/og-image.png">
+  <meta name="twitter:image:alt" content="Sealock — Network-locked container sandbox for autonomous coding agents">
+
+  <!-- Structured Data (JSON-LD) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Sealock",
+    "alternateName": "Sealock AI Sandbox",
+    "applicationCategory": "DeveloperApplication",
+    "applicationSubCategory": "Container Sandbox",
+    "operatingSystem": "Linux, macOS",
+    "softwareRequirements": "Docker or rootless Podman, Bash",
+    "description": "A network-locked container sandbox for autonomous AI coding agents. Run Claude Code, OpenAI Codex CLI, Gemini CLI, Google Antigravity CLI, OpenCode, or Aider in a disposable, egress-restricted container with SSRF protection, throwaway credentials, composable toolchains, and Herdr multi-agent workspaces.",
+    "url": "https://jarlah.github.io/sealock/",
+    "codeRepository": "https://github.com/jarlah/sealock",
+    "downloadUrl": "https://github.com/jarlah/sealock",
+    "image": "https://jarlah.github.io/sealock/og-image.png",
+    "inLanguage": "en",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "name": "Open Source",
+      "price": 0,
+      "priceCurrency": "USD",
+      "availability": "https://schema.org/InStock",
+      "url": "https://github.com/jarlah/sealock"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "jarlah",
+      "url": "https://github.com/jarlah"
+    },
+    "featureList": [
+      "Zero-escape outbound allowlist via isolated --internal network and hardened HTTP/HTTPS CONNECT sidecar proxy",
+      "SSRF and DNS-rebinding defense blocking cloud metadata, loopback, link-local, and RFC1918 private IPs",
+      "Corporate upstream HTTP/HTTPS proxy chaining and opt-in --allow-private for internal Nexus or Artifactory mirrors",
+      "Built-in outbound host presets for Maven, Gradle, Hex.pm, npm, Cargo, Rustup, PyPI, Go, GitHub, NuGet, RubyGems, and APT",
+      "Safe credential isolation defaulting to API-key env forwarding with opt-in strictly allowlisted 0600 throwaway host mounts",
+      "Pre-mount workspace secret scanner detecting .env files, private keys, Terraform tfvars, and kubeconfigs",
+      "Multi-agent workspaces inside every image via Herdr (--herdr) with live agent state tracking and sealock-agent helper",
+      "Composable per-session toolchains for Java 24 + Maven, Elixir 1.19 + OTP 28, Rust stable, and Node 20",
+      "Supports Claude Code, OpenAI Codex CLI, Gemini CLI, Google Antigravity CLI (agy), OpenCode, and Aider",
+      "Hardened non-root containers compatible with Docker Engine, Docker Desktop, and rootless Podman"
+    ],
+    "audience": {
+      "@type": "Audience",
+      "audienceType": "Software engineers, platform teams, and security-conscious developers running autonomous AI coding agents"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Sealock",
+    "url": "https://jarlah.github.io/sealock/",
+    "description": "Network-locked container sandbox for autonomous AI coding agents.",
+    "inLanguage": "en"
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "How to run autonomous coding agents in a Sealock sandbox",
+    "description": "Install Sealock and launch an egress-locked multi-agent coding session in three steps using Docker or rootless Podman.",
+    "totalTime": "PT1M",
+    "tool": [
+      { "@type": "HowToTool", "name": "Docker or rootless Podman" },
+      { "@type": "HowToTool", "name": "Bash" }
+    ],
+    "step": [
+      {
+        "@type": "HowToStep",
+        "position": 1,
+        "name": "Install Sealock locally",
+        "text": "Run curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh"
+      },
+      {
+        "@type": "HowToStep",
+        "position": 2,
+        "name": "Verify your install and presets",
+        "text": "Run sealock --help or sealock --list-presets"
+      },
+      {
+        "@type": "HowToStep",
+        "position": 3,
+        "name": "Launch a sandboxed agent session",
+        "text": "In any repository directory, run sealock -a claude --herdr --allow github"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How does Sealock prevent an autonomous coding agent from bypassing HTTP_PROXY?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "In the default restricted mode, Sealock attaches the agent container only to a per-session --internal bridge network with no external route and no external DNS. Raw sockets, curl --noproxy '*', and direct DNS queries cannot leave the container. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Sealock copy my host Claude, Codex, Gemini, or Antigravity login files?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No, never automatically. By default (--auth env), Sealock forwards only explicit API key environment variables by name so secret values never appear in ps output. Reusing host logins requires explicit --auth host opt-in, which copies only strictly allowlisted auth/config files into 0700/0600 throwaway copies deleted on exit — never conversation histories, logs, databases, or sibling directories."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I run multiple coding agents inside one Sealock session?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Every Sealock agent and toolchain image includes Herdr preconfigured for container use. Pass --herdr (or export SEALOCK_HERDR=1) to open an interactive Herdr workspace in /app with your chosen agent auto-started in pane 1. Split panes (Ctrl+B v), open tabs (Ctrl+B c), or create git worktrees (Ctrl+B Shift+G), and run sealock-agent in any pane to spawn additional autonomous instances sharing the same sandbox and egress allowlist."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Sealock work with rootless Podman and corporate networks?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Sealock works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless Podman (including when docker is aliased to Podman or via RUNTIME=podman). On rootless Podman it automatically uses --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups for host file ownership and LDAP/AD compatibility, chains allowed traffic through host HTTP_PROXY/HTTPS_PROXY, and supports internal corporate mirrors via --allow-private."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I allow package registries like Maven, npm, Cargo, Hex.pm, or an internal Nexus mirror?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Pass --allow with built-in presets (such as --allow maven,github or --allow hexpm,npm,cargo), custom domains, wildcards (*.example.com), explicit host:port rules, or project allow-files (--allow-file .sealock-allowlist). For private RFC1918 corporate mirrors such as Nexus or Artifactory, add --allow-private. If anything is blocked during a session, Sealock prints the exact blocked hosts on exit."
+        }
+      }
+    ]
+  }
+  </script>
+
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="manifest" href="./site.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#top">Skip to content</a>
+
+  <!-- Navigation -->
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img class="brand-mark" src="./favicon.svg" alt="Sealock logo">
+        <span>Sealock</span>
+        <span class="brand-tag">open source</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#architecture">How it works</a>
+        <a href="#herdr">Multi-agent</a>
+        <a href="#builder">Builder</a>
+        <a href="#agents">Agents</a>
+        <a href="#faq">FAQ</a>
+        <a href="#quickstart">Quick start</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="btn btn-secondary btn-sm" href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.02c-3.34.73-4.04-1.61-4.04-1.61a3.18 3.18 0 0 0-1.33-1.76c-1.09-.74.08-.73.08-.73a2.52 2.52 0 0 1 1.84 1.24 2.56 2.56 0 0 0 3.5 1 2.56 2.56 0 0 1 .76-1.6c-2.67-.3-5.47-1.34-5.47-5.93a4.64 4.64 0 0 1 1.24-3.22 4.31 4.31 0 0 1 .12-3.18s1-.32 3.3 1.23a11.38 11.38 0 0 1 6 0c2.3-1.55 3.3-1.23 3.3-1.23a4.31 4.31 0 0 1 .12 3.18 4.64 4.64 0 0 1 1.24 3.22c0 4.6-2.81 5.62-5.49 5.92a2.87 2.87 0 0 1 .82 2.23v3.3c0 .32.22.69.83.58A12 12 0 0 0 12 .5Z"/>
+          </svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#quickstart">Get Started</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            Docker &amp; Rootless Podman &middot; Zero Daemon Lock-in
+          </div>
+          <h1>
+            Run autonomous coding agents <span class="gradient-text">at full speed, locked down.</span>
+          </h1>
+          <p class="hero-sub">
+            Sealock wraps Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, and Aider inside a disposable, egress-allowlisted container sandbox &mdash; with built-in Herdr multi-agent workspaces and drop-in language toolchains.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="#quickstart">Start in 30 seconds</a>
+            <a class="btn btn-secondary btn-lg" href="#builder">Build a command</a>
+          </div>
+
+          <div class="hero-install">
+            <code><span class="prompt">$</span>curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh</code>
+            <button
+              class="btn btn-secondary btn-sm"
+              type="button"
+              data-copy="curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh"
+            >Copy</button>
+          </div>
+
+          <div class="hero-badges">
+            <span><span class="check-icon">&#10003;</span> Default-deny egress proxy</span>
+            <span><span class="check-icon">&#10003;</span> SSRF &amp; DNS-rebinding defense</span>
+            <span><span class="check-icon">&#10003;</span> Throwaway auth &amp; secret scan</span>
+          </div>
+        </div>
+
+        <div class="terminal" aria-label="Example Sealock terminal session">
+          <div class="terminal-bar">
+            <div class="terminal-dots" aria-hidden="true">
+              <i class="dot-red"></i>
+              <i class="dot-amber"></i>
+              <i class="dot-green"></i>
+            </div>
+            <span>sealock &mdash; restricted egress</span>
+            <span>/app</span>
+          </div>
+          <div class="terminal-body">
+            <div class="t-line"><span class="t-prompt">$</span> <span class="t-cmd">sealock -a claude -t java --herdr --allow maven</span></div>
+            <div class="t-line"><span class="t-dim">Scanning /home/dev/billing-api for sensitive files...</span> <span class="t-ok">clean</span></div>
+            <div class="t-line"><span class="t-ok">Outbound egress:</span> restricted (6 allowed host rules)</div>
+            <div class="t-line"><span class="t-sky">Starting claude (java, herdr)</span> <span class="t-dim">auth: env, net: restricted</span></div>
+            <div class="t-line"> </div>
+            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  api.anthropic.com:443</div>
+            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  repo1.maven.org:443</div>
+            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-block">BLOCK</span>  169.254.169.254:80 <span class="t-dim">(metadata-ip)</span></div>
+            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-block">BLOCK</span>  exfil.evil.example:443 <span class="t-dim">(not-allowlisted)</span></div>
+            <div class="t-line"> </div>
+            <div class="t-line"><span class="t-warn">Egress proxy blocked 2 outbound request(s):</span></div>
+            <div class="t-line"><span class="t-dim">  169.254.169.254:80, exfil.evil.example:443</span></div>
+            <div class="t-line"><span class="t-dim">Tip: allow a host or preset with --allow &lt;host|preset&gt;.</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Supported Agents Strip -->
+    <div class="strip">
+      <div class="container strip-inner">
+        <span class="strip-label">Works out of the box with</span>
+        <div class="agent-pills">
+          <span class="agent-pill"><span class="dot"></span>Claude Code</span>
+          <span class="agent-pill"><span class="dot"></span>OpenAI Codex</span>
+          <span class="agent-pill"><span class="dot"></span>Gemini CLI</span>
+          <span class="agent-pill"><span class="dot"></span>Antigravity (agy)</span>
+          <span class="agent-pill"><span class="dot"></span>OpenCode</span>
+          <span class="agent-pill"><span class="dot"></span>Aider</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Architecture / How Sealock Works -->
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Architecture</div>
+          <h2>Two-gate network isolation, built like a sea lock.</h2>
+          <p>
+            Setting <code>HTTP_PROXY</code> alone is theater &mdash; any script can run <code>curl --noproxy '*'</code> or open a raw socket. Sealock seals the agent container onto an isolated <code>--internal</code> bridge network with zero external route and zero external DNS.
+          </p>
+        </div>
+
+        <div class="arch-card">
+          <div class="arch-flow">
+            <div class="arch-node">
+              <span class="arch-tag">Chamber 01 &middot; Isolated Container</span>
+              <h3>Agent + Toolchain + Herdr</h3>
+              <p>Non-root UID mapped to your host user so bind-mounted edits stay host-owned.</p>
+              <ul class="arch-list">
+                <li>&#9632; Only target dir mounted at <code>/app</code></li>
+                <li>&#9632; <code>--cap-drop=ALL</code> &amp; <code>no-new-privileges</code></li>
+                <li>&#9632; No direct internet or external DNS</li>
+                <li>&#9632; Throwaway 0600 credentials deleted on exit</li>
+              </ul>
+            </div>
+
+            <div class="arch-arrow" aria-hidden="true">
+              <span>--internal</span>
+              <span class="line">&rarr;</span>
+              <span>proxy:3128</span>
+            </div>
+
+            <div class="arch-node highlight">
+              <span class="arch-tag">Gate &middot; Hardened Sidecar</span>
+              <h3>sealock-egress-proxy</h3>
+              <p>Zero-dependency Node.js HTTP/HTTPS CONNECT allowlisting proxy (read-only rootfs, 128 MB cap).</p>
+              <ul class="arch-list">
+                <li>&#9632; Exact, <code>*.sub</code>, <code>.apex</code> &amp; <code>:port</code> rules</li>
+                <li>&#9632; Resolves DNS &amp; verifies every IP first</li>
+                <li>&#9632; Unwraps IPv4-mapped IPv6 bypasses</li>
+                <li>&#9632; Chains to corporate upstream proxies</li>
+              </ul>
+            </div>
+
+            <div class="arch-arrow" aria-hidden="true">
+              <span>verified IP</span>
+              <span class="line">&rarr;</span>
+              <span>egress</span>
+            </div>
+
+            <div class="arch-node">
+              <span class="arch-tag">Open Water &middot; Policy Enforced</span>
+              <h3>Allowlisted Endpoints Only</h3>
+              <p>Only the agent's API hosts and your explicit presets/domains ever leave the sandbox.</p>
+              <div class="arch-list">
+                <span class="traffic-badge allow">&#10003; api.anthropic.com &middot; repo1.maven.org</span>
+                <span class="traffic-badge allow">&#10003; hex.pm &middot; crates.io &middot; registry.npmjs.org</span>
+                <span class="traffic-badge deny">&#10005; 169.254.169.254 (cloud metadata)</span>
+                <span class="traffic-badge deny">&#10005; RFC1918 / loopback / unlisted hosts</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Security & Productivity Features -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Why Sealock</div>
+          <h2>Everything you need to trust <code>--yolo</code> mode.</h2>
+          <p>Designed for day-to-day autonomous engineering on real repositories, corporate networks, and strict security postures.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+            </div>
+            <h3>Strict Outbound Allowlists</h3>
+            <p>
+              Default-deny egress with built-in presets (<code>maven</code>, <code>gradle</code>, <code>hexpm</code>, <code>npm</code>, <code>cargo</code>, <code>pypi</code>, <code>go</code>, <code>github</code>) plus custom hosts, wildcards, project allow-files, and <code>--allow-private</code> for internal Nexus/Artifactory mirrors.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </div>
+            <h3>Never Leaks Host Logins</h3>
+            <p>
+              Defaults to <code>--auth env</code>, forwarding API key env vars by name only so secrets never show in <code>ps</code>. Explicit <code>--auth host</code> copies only minimal allowlisted auth files into <code>0600</code> throwaways wiped on exit &mdash; never histories, DBs, or sibling dirs.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/>
+                <path d="m21 21-4.3-4.3"/>
+              </svg>
+            </div>
+            <h3>Pre-Mount Secret Scanner</h3>
+            <p>
+              Before mounting <code>/app</code>, Sealock scans your target directory for <code>.env</code> files, SSH/TLS private keys, <code>*.tfvars</code>, and kubeconfigs &mdash; stopping you before an autonomous prompt can read or leak them.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"/>
+                <path d="M9 3v18"/>
+                <path d="M9 12h12"/>
+              </svg>
+            </div>
+            <h3>Multi-Agent Herdr Workspaces</h3>
+            <p>
+              <code>herdr</code> ships inside every image. Pass <code>--herdr</code> to split panes, spawn git worktrees, and run multiple parallel agents with live <code>working</code> / <code>blocked</code> / <code>done</code> status inside one shared sandbox.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m12 2 9 4.9V17L12 22l-9-4.9V7z"/>
+                <path d="M12 22V12"/>
+                <path d="m21 7-9 5-9-5"/>
+              </svg>
+            </div>
+            <h3>Composable Toolchains</h3>
+            <p>
+              Layer Java 24 + Maven, Elixir 1.19 + OTP 28, Rust (stable), or Node 20 onto any agent with <code>-t &lt;toolchain&gt;</code>. Maven, Gradle, and Node proxy settings are wired automatically.
+            </p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"/>
+                <line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+            </div>
+            <h3>CI &amp; Script Ready</h3>
+            <p>
+              Run one-shot non-interactive prompts with <code>-p</code> or offline verification commands with <code>--net none -c</code>. Works seamlessly with Docker Engine, Docker Desktop, and rootless Podman.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Multi-Agent Herdr Spotlight -->
+    <section id="herdr">
+      <div class="container herdr-grid">
+        <div>
+          <div class="section-kicker">Multi-Agent Sessions</div>
+          <h2 style="margin:0 0 14px; font-size:clamp(1.75rem,3vw,2.4rem); font-weight:800; letter-spacing:-0.03em; line-height:1.15;">
+            Herd multiple agents inside one locked-down session.
+          </h2>
+          <p style="margin:0; color:var(--text-2); font-size:1.01rem;">
+            One sandbox, one egress allowlist, as many agents and shells as your task needs. Every Sealock image ships with <a href="https://herdr.dev" target="_blank" rel="noopener" style="color:var(--cyan); text-decoration:underline;">Herdr</a> preconfigured for container use.
+          </p>
+
+          <ul class="herdr-steps">
+            <li>
+              <span class="step-num">1</span>
+              <span>Run <code>sealock -a claude -t java --herdr --allow maven</code> (or export <code>SEALOCK_HERDR=1</code>). Herdr boots in <code>/app</code> and auto-starts your agent in pane 1.</span>
+            </li>
+            <li>
+              <span class="step-num">2</span>
+              <span>Split panes (<kbd>Ctrl+B</kbd> <kbd>v</kbd>), open tabs (<kbd>Ctrl+B</kbd> <kbd>c</kbd>), or spin up git worktrees (<kbd>Ctrl+B</kbd> <kbd>Shift+G</kbd>) to parallelize refactoring, tests, and review.</span>
+            </li>
+            <li>
+              <span class="step-num">3</span>
+              <span>Type <code>sealock-agent</code> in any new pane to spawn another autonomous instance &mdash; tracked live in Herdr's sidebar without noisy <code>herdr.dev</code> egress calls.</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="herdr-mockup" aria-label="Herdr multi-agent terminal layout inside Sealock">
+          <div class="terminal-bar">
+            <div class="terminal-dots" aria-hidden="true">
+              <i class="dot-red"></i>
+              <i class="dot-amber"></i>
+              <i class="dot-green"></i>
+            </div>
+            <span>herdr &mdash; sealock-claude-java</span>
+            <span style="color:var(--emerald);">net: restricted</span>
+          </div>
+          <div class="herdr-ui">
+            <aside class="herdr-sidebar" aria-label="Herdr workspaces sidebar">
+              <div class="herdr-sb-title">Workspaces</div>
+              <div class="herdr-row active">
+                <span>&#9679; app</span>
+                <span class="state-pill state-working">working</span>
+              </div>
+              <div class="herdr-row">
+                <span>&#9679; wt/fix-auth</span>
+                <span class="state-pill state-done">done</span>
+              </div>
+              <div class="herdr-sb-title" style="margin-top:6px;">Agents</div>
+              <div class="herdr-row">
+                <span>w1:p1 claude</span>
+                <span class="state-pill state-working">busy</span>
+              </div>
+              <div class="herdr-row">
+                <span>w2:p1 claude</span>
+                <span class="state-pill state-done">done</span>
+              </div>
+              <div class="herdr-row">
+                <span>w1:p2 bash</span>
+                <span class="state-pill state-idle">idle</span>
+              </div>
+            </aside>
+            <div class="herdr-panes">
+              <div class="herdr-pane">
+                <div class="herdr-pane-head">
+                  <span>w1:p1 &middot; claude --dangerously-skip-permissions</span>
+                  <span style="color:var(--sky);">/app</span>
+                </div>
+                <div><span class="t-ok">&#10003;</span> Refactored <code>InvoiceService.java</code></div>
+                <div><span class="t-sky">&#10227;</span> Running <code>mvn test -Dtest=InvoiceServiceTest</code>...</div>
+                <div class="t-dim">All outbound requests routed via proxy (maven allowed)</div>
+              </div>
+              <div class="herdr-pane">
+                <div class="herdr-pane-head">
+                  <span>w1:p2 &middot; bash (split pane)</span>
+                  <span style="color:var(--text-3);">Ctrl+B v</span>
+                </div>
+                <div><span class="t-prompt">node:/app$</span> <span class="t-cmd">sealock-agent --model sonnet</span></div>
+                <div class="t-dim">Spawning second autonomous Claude agent in pane w1:p2...</div>
+                <div><span class="t-ok">&#10003;</span> Detected by Herdr &middot; sandbox &amp; egress shared</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Command Builder -->
+    <section id="builder">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Interactive Configurator</div>
+          <h2>Compose your Sealock session.</h2>
+          <p>Pick an agent, toolchain, and outbound allowlist presets &mdash; copy the exact command ready for your terminal.</p>
+        </div>
+
+        <div class="builder">
+          <div class="builder-grid">
+            <div>
+              <div class="control-group">
+                <span class="control-label">1. Coding Agent</span>
+                <div class="pill-row">
+                  <button class="pill active" type="button" data-agent="claude">claude</button>
+                  <button class="pill" type="button" data-agent="codex">codex</button>
+                  <button class="pill" type="button" data-agent="gemini">gemini</button>
+                  <button class="pill" type="button" data-agent="antigravity">antigravity</button>
+                  <button class="pill" type="button" data-agent="opencode">opencode</button>
+                  <button class="pill" type="button" data-agent="aider">aider</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label">2. Language Toolchain</span>
+                <div class="pill-row">
+                  <button class="pill" type="button" data-toolchain="base">base</button>
+                  <button class="pill active" type="button" data-toolchain="java">java (JDK 24 + Maven)</button>
+                  <button class="pill" type="button" data-toolchain="elixir">elixir (OTP 28)</button>
+                  <button class="pill" type="button" data-toolchain="rust">rust (stable)</button>
+                  <button class="pill" type="button" data-toolchain="node">node (20)</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label">3. Outbound Presets (--allow)</span>
+                <div class="pill-row">
+                  <button class="pill active" type="button" data-preset="maven">maven</button>
+                  <button class="pill" type="button" data-preset="gradle">gradle</button>
+                  <button class="pill" type="button" data-preset="hexpm">hexpm</button>
+                  <button class="pill" type="button" data-preset="npm">npm</button>
+                  <button class="pill" type="button" data-preset="cargo">cargo</button>
+                  <button class="pill" type="button" data-preset="pypi">pypi</button>
+                  <button class="pill" type="button" data-preset="go">go</button>
+                  <button class="pill" type="button" data-preset="github">github</button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label">4. Session Controls</span>
+                <div class="pill-row">
+                  <button class="pill active" type="button" data-toggle="herdr">--herdr (multi-agent)</button>
+                  <button class="pill" type="button" data-toggle="readonly">-r (read-only /app)</button>
+                  <button class="pill" type="button" data-toggle="hostAuth">--auth host</button>
+                  <button class="pill" type="button" data-toggle="offline">--net none (offline)</button>
+                  <button class="pill" type="button" data-toggle="logEgress">--log-egress</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="builder-output">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                <span class="control-label" style="margin:0;">Generated Command</span>
+                <button class="btn btn-primary btn-sm" id="copy-builder-btn" type="button">Copy command</button>
+              </div>
+              <div class="output-cmd-wrap">
+                <span class="t-prompt">$ </span><code id="builder-cmd">./sealock -t java --herdr --allow maven</code>
+              </div>
+
+              <div class="summary-list">
+                <div class="summary-row">
+                  <span class="summary-k">Image</span>
+                  <span class="summary-v" id="sum-agent">sealock-claude-java</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Egress</span>
+                  <span class="summary-v" id="sum-net">restricted</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Credentials</span>
+                  <span class="summary-v" id="sum-auth">env (API key vars only)</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Filesystem</span>
+                  <span class="summary-v" id="sum-fs">/app mounted read-write + secret scan</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Workspace</span>
+                  <span class="summary-v" id="sum-mux">Herdr workspace</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Table -->
+    <section id="compare">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Threat Model</div>
+          <h2>Host YOLO vs. Plain Docker vs. Sealock.</h2>
+          <p>Why a plain <code>docker run</code> isn't enough when an agent can execute arbitrary shell commands and build scripts.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Protection</th>
+                <th>Agent on Host</th>
+                <th>Plain Docker</th>
+                <th class="col-sealock">Sealock</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Isolates home dir &amp; sibling repos</td>
+                <td class="tag-no">&#10005; Full host access</td>
+                <td class="tag-yes">&#10003; Bind mount only</td>
+                <td class="col-sealock tag-yes">&#10003; Target dir + secret scan + <code>-r</code></td>
+              </tr>
+              <tr>
+                <td>Blocks data exfiltration to unlisted hosts</td>
+                <td class="tag-no">&#10005; Wide open</td>
+                <td class="tag-no">&#10005; Wide open bridge</td>
+                <td class="col-sealock tag-yes">&#10003; <code>--internal</code> net + allowlist proxy</td>
+              </tr>
+              <tr>
+                <td>Prevents SSRF to cloud metadata / LAN</td>
+                <td class="tag-no">&#10005; Reachable</td>
+                <td class="tag-no">&#10005; Reachable</td>
+                <td class="col-sealock tag-yes">&#10003; DNS-first IP validation &amp; pinning</td>
+              </tr>
+              <tr>
+                <td>Protects host OAuth tokens &amp; chat history</td>
+                <td class="tag-no">&#10005; Direct access</td>
+                <td class="tag-partial">~ Often mounts <code>~/.claude</code></td>
+                <td class="col-sealock tag-yes">&#10003; Env-only default, strict 0600 temp copies</td>
+              </tr>
+              <tr>
+                <td>Multi-agent panes &amp; git worktrees</td>
+                <td class="tag-partial">~ Manual host setup</td>
+                <td class="tag-no">&#10005; Single process</td>
+                <td class="col-sealock tag-yes">&#10003; Built-in Herdr (<code>--herdr</code>)</td>
+              </tr>
+              <tr>
+                <td>Rootless Podman &amp; corporate proxy ready</td>
+                <td class="tag-partial">~ Manual</td>
+                <td class="tag-partial">~ UID/setgroups quirks</td>
+                <td class="col-sealock tag-yes">&#10003; Auto UID mapping &amp; upstream chaining</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Supported Agents Details -->
+    <section id="agents">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Supported Agents</div>
+          <h2>Six autonomous coding agents, one consistent CLI.</h2>
+          <p>Switch agents with <code>-a</code> without learning new container setups, proxy quirks, or credential flags.</p>
+        </div>
+
+        <div class="agents-grid">
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>Claude Code</h3>
+              <span class="agent-flag">-a claude</span>
+            </div>
+            <div class="agent-cmd">claude --dangerously-skip-permissions</div>
+            <div class="agent-meta">Env: <code>ANTHROPIC_API_KEY</code>, <code>CLAUDE_CODE_OAUTH_TOKEN</code>. Default agent.</div>
+          </div>
+
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>OpenAI Codex</h3>
+              <span class="agent-flag">-a codex</span>
+            </div>
+            <div class="agent-cmd">codex --dangerously-bypass-approvals-and-sandbox</div>
+            <div class="agent-meta">Env: <code>OPENAI_API_KEY</code>. Optional minimal <code>auth.json</code> / <code>config.toml</code>.</div>
+          </div>
+
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>Gemini CLI</h3>
+              <span class="agent-flag">-a gemini</span>
+            </div>
+            <div class="agent-cmd">gemini --yolo</div>
+            <div class="agent-meta">Env: <code>GEMINI_API_KEY</code>, <code>GOOGLE_API_KEY</code>, Vertex vars. Excludes sibling dirs.</div>
+          </div>
+
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>Antigravity CLI</h3>
+              <span class="agent-flag">-a antigravity</span>
+            </div>
+            <div class="agent-cmd">agy --dangerously-skip-permissions</div>
+            <div class="agent-meta">Auto-configures Gemini API provider or GCP ADC. Never mounts host brain/history.</div>
+          </div>
+
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>OpenCode</h3>
+              <span class="agent-flag">-a opencode</span>
+            </div>
+            <div class="agent-cmd">opencode --auto</div>
+            <div class="agent-meta">Multi-provider support; auto-narrows egress allowlist to only active provider keys.</div>
+          </div>
+
+          <div class="agent-card">
+            <div class="agent-card-head">
+              <h3>Aider</h3>
+              <span class="agent-flag">-a aider</span>
+            </div>
+            <div class="agent-cmd">aider --yes-always</div>
+            <div class="agent-meta">Python 3.12 image; narrows outbound allowlist to active provider API keys.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Quick Start</div>
+          <h2>From zero to locked-down agent in 3 steps.</h2>
+          <p>Requires only Bash and Docker or rootless Podman. No daemon to install, no account to create.</p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="arch-tag">Step 01</span>
+              <button class="btn btn-secondary btn-sm" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh">Copy</button>
+            </div>
+            <h3 style="margin:0;">Install with one line</h3>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh</code></pre>
+            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Installs to <code>~/.local/share/sealock</code> and links <code>~/.local/bin/sealock</code>. Re-run anytime to update.</p>
+          </div>
+
+          <div class="step-card">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="arch-tag">Step 02</span>
+              <button class="btn btn-secondary btn-sm" type="button" data-copy="export ANTHROPIC_API_KEY=sk-ant-... && sealock --list-presets">Copy</button>
+            </div>
+            <h3 style="margin:0;">Set an API key (or log in inside)</h3>
+            <pre><code>export ANTHROPIC_API_KEY="sk-ant-..."
+sealock --list-presets</code></pre>
+            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Uses <code>--auth env</code> by default &mdash; or opt in to minimal host credentials with <code>--auth host</code>.</p>
+          </div>
+
+          <div class="step-card">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="arch-tag">Step 03</span>
+              <button class="btn btn-secondary btn-sm" type="button" data-copy="cd /path/to/your-repo && sealock -a claude --herdr --allow github">Copy</button>
+            </div>
+            <h3 style="margin:0;">Launch in any repo</h3>
+            <pre><code>cd /path/to/your-repo
+sealock -a claude --herdr --allow github</code></pre>
+            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Prefer a manual checkout? Clone the repo and symlink <code>./sealock</code> onto your <code>PATH</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">FAQ</div>
+          <h2>Frequently asked questions.</h2>
+          <p>How Sealock isolates autonomous agents, handles credentials, and scales to multi-agent sessions.</p>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>How does Sealock prevent an autonomous coding agent from bypassing HTTP_PROXY?</summary>
+            <div class="faq-answer">
+              In the default restricted mode, Sealock attaches the agent container only to a per-session <code>--internal</code> bridge network with no external route and no external DNS. Raw sockets, <code>curl --noproxy '*'</code>, and direct DNS queries cannot leave the container. All permitted traffic must pass through the hardened sidecar egress proxy, which resolves DNS first, validates every returned IP against SSRF/metadata/private-IP rules, and connects directly to the verified IP.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does Sealock copy my host Claude, Codex, Gemini, or Antigravity login files?</summary>
+            <div class="faq-answer">
+              No, never automatically. By default (<code>--auth env</code>), Sealock forwards only explicit API key environment variables by name so secret values never appear in <code>ps</code> output. Reusing host logins requires explicit <code>--auth host</code> opt-in, which copies only strictly allowlisted auth/config files into <code>0700</code>/<code>0600</code> throwaway copies deleted on exit &mdash; never conversation histories, logs, databases, or sibling directories.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How do I run multiple coding agents inside one Sealock session?</summary>
+            <div class="faq-answer">
+              Every Sealock agent and toolchain image includes Herdr preconfigured for container use. Pass <code>--herdr</code> (or export <code>SEALOCK_HERDR=1</code>) to open an interactive Herdr workspace in <code>/app</code> with your chosen agent auto-started in pane 1. Split panes (<kbd>Ctrl+B</kbd> <kbd>v</kbd>), open tabs (<kbd>Ctrl+B</kbd> <kbd>c</kbd>), or create git worktrees (<kbd>Ctrl+B</kbd> <kbd>Shift+G</kbd>), and run <code>sealock-agent</code> in any pane to spawn additional autonomous instances sharing the same sandbox and egress allowlist.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Does Sealock work with rootless Podman and corporate networks?</summary>
+            <div class="faq-answer">
+              Yes. Sealock works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless Podman (including when <code>docker</code> is aliased to Podman or via <code>RUNTIME=podman</code>). On rootless Podman it automatically uses <code>--userns=keep-id:uid=1000,gid=1000 --group-add keep-groups</code> for host file ownership and LDAP/AD compatibility, chains allowed traffic through host <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>, and supports internal corporate mirrors via <code>--allow-private</code>.
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How do I allow package registries like Maven, npm, Cargo, Hex.pm, or an internal Nexus mirror?</summary>
+            <div class="faq-answer">
+              Pass <code>--allow</code> with built-in presets (such as <code>--allow maven,github</code> or <code>--allow hexpm,npm,cargo</code>), custom domains, wildcards (<code>*.example.com</code>), explicit <code>host:port</code> rules, or project allow-files (<code>--allow-file .sealock-allowlist</code>). For private RFC1918 corporate mirrors such as Nexus or Artifactory, add <code>--allow-private</code>. If anything is blocked during a session, Sealock prints the exact blocked hosts on exit.
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom CTA -->
+    <section style="padding-top: 24px;">
+      <div class="container">
+        <div class="cta-banner">
+          <h2>Ship faster without trusting prompt injection.</h2>
+          <p>
+            Sealock is open source, zero-dependency Bash + Node.js, and battle-tested in CI across both Docker and rootless Podman.
+          </p>
+          <div class="cta-actions">
+            <a class="btn btn-primary btn-lg" href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">
+              Explore on GitHub
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/jarlah/sealock#readme" target="_blank" rel="noopener">
+              Read the Documentation
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:0.98rem;">
+        <img class="brand-mark" style="width:24px;height:24px;" src="./favicon.svg" alt="">
+        <span>Sealock</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jarlah/sealock/actions/workflows/smoketest.yml" target="_blank" rel="noopener">CI Smoketests</a>
+        <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr</a>
+        <a href="#builder">Command Builder</a>
+        <a href="#faq">FAQ</a>
+        <a href="./llms.txt">llms.txt</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./main.js"></script>
+</body>
+</html>

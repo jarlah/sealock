@@ -13,22 +13,35 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 - **Safe credential handling** — host login files are **never copied automatically**. By default (`--auth env`), only explicit API key environment variables are forwarded (passed by name so secrets never appear in `ps`). Host login reuse requires explicit opt-in (`--auth host`), copying only strictly allowlisted auth files into `0700`/`0600` throwaway copies deleted on exit.
 - **Hardened containers** — non-root user mapped to your host UID/GID, `--init`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
 - **Per-session toolchains** — layer Elixir, Java/Maven, Node 20, or Rust onto any agent without polluting the host.
+- **Multi-agent workspaces with [Herdr](https://herdr.dev)** — `herdr` is preinstalled in every image; pass `--herdr` to manage multiple parallel agent panes, git worktrees, and shell tabs inside a single locked-down session.
 
 ## Requirements
 
 - Docker (Docker Engine, rootless Docker, Docker Desktop) or rootless Podman (via a `docker` compatibility alias or `RUNTIME=podman`)
 - Bash
 
+## Install
+
+Install locally with a single command (places files in `~/.local/share/sealock` and symlinks `~/.local/bin/sealock`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh
+```
+
+Re-run the same command anytime to upgrade. Customize paths or pin a git tag/commit with `SEALOCK_REF`, `SEALOCK_HOME`, or `SEALOCK_BIN_DIR`.
+
+Or clone manually and symlink `sealock` onto your `PATH`:
+
+```sh
+git clone https://github.com/jarlah/sealock.git
+cd sealock
+ln -s "$PWD/sealock" ~/.local/bin/sealock
+```
+
 ## Usage
 
 ```sh
-./sealock [options]
-```
-
-To invoke `sealock` from anywhere, symlink it onto your `PATH`:
-
-```sh
-ln -s "$PWD/sealock" ~/.local/bin/sealock
+sealock [options]
 ```
 
 ### Core options
@@ -41,10 +54,12 @@ ln -s "$PWD/sealock" ~/.local/bin/sealock
 | `-t`, `--toolchain <name>` | Language toolchain (see [Toolchains](#toolchains)) | `base` |
 | `-c`, `--command <cmd>` | Run a shell command non-interactively (overrides agent CMD) | — |
 | `-p`, `--prompt <text>` | Send a single prompt to the agent non-interactively, then exit | — |
+| `--herdr` | Launch an interactive [Herdr](https://herdr.dev) workspace and auto-start the selected agent in pane 1 | off |
+| `--no-herdr` | Disable Herdr even if `SEALOCK_HERDR` is set | off |
 | `--no-build` | Skip building images (use already-built local images) | off |
 | `-h`, `--help` | Show help and exit | — |
 
-`-c` and `-p` are mutually exclusive and drop the TTY so the script works in CI or scripts.
+`-c` and `-p` are mutually exclusive, cannot be combined with `--herdr`, and drop the TTY so the script works in CI or scripts. (When `SEALOCK_HERDR=1` is set in your environment, `-c` and `-p` automatically bypass Herdr.)
 
 ### Outbound network limits
 
@@ -72,6 +87,7 @@ ln -s "$PWD/sealock" ~/.local/bin/sealock
 | `SEALOCK_NET` | Default `--net` mode (falls back to legacy `AGENT_NET`) | `restricted` |
 | `SEALOCK_ALLOW` | Comma-separated extra hosts/presets combined with `--allow` (falls back to legacy `AGENT_ALLOW`) | — |
 | `SEALOCK_AUTH` | Default `--auth` mode (falls back to legacy `AGENT_AUTH`) | `env` (or `none` for `-c`) |
+| `SEALOCK_HERDR` | Set to `1`/`true` to launch Herdr by default for interactive sessions | `0` |
 
 ## Outbound Access Control
 
@@ -113,7 +129,24 @@ Three explicit modes are provided via `--auth`:
 
 - **`env` (default for interactive and `-p` modes)** — forwards only explicit API key environment variables by name (`-e VAR`, never `-e VAR=VALUE` so values never appear in `ps`). No host files are copied. If no env key is set, the container starts cleanly as a throwaway session where you can log in interactively.
 - **`none` (default for `-c` shell command mode)** — forwards nothing; completely throwaway.
-- **`host` (explicit opt-in)** — forwards env vars **and** copies strictly allowlisted auth/config files into `0700`/`0600` temporary copies that are deleted on exit (even on `SIGINT`/`SIGTERM`). Session histories, logs, databases, and sibling tool directories (like `~/.gemini/antigravity-cli/brain/`) are never copied.
+- **`host` (explicit opt-in)** — forwards env vars **and** copies strictly allowlisted auth/config files into `0700`/`0600` temporary copies that are deleted on exit (even on `SIGINT`/`SIGTERM`). Session histories, logs, databases, and sibling tool directories (like `~/.gemini/antigravity-cli/brain/`) are never copied. When `--herdr` is enabled, `~/.config/herdr/config.toml` is also copied with container-safe overrides (never `machines.toml`, sockets, or session state).
+
+## Multi-agent Sessions with Herdr
+
+Every agent image (and therefore every toolchain image) includes [Herdr](https://herdr.dev), a terminal workspace manager built for AI coding agents with live `working` / `idle` / `blocked` / `done` status tracking.
+
+Start an interactive Herdr workspace with `--herdr` (or export `SEALOCK_HERDR=1` to enable it by default for interactive sessions):
+
+```sh
+./sealock -a claude -t java --herdr --allow maven
+```
+
+What happens inside the container:
+
+1. Herdr starts in `/app` and automatically launches the selected agent (with its autonomous flags) in the first pane (`w1:p1`).
+2. Split panes (`Ctrl+B v` / `Ctrl+B -`), open new tabs (`Ctrl+B c`), or create git worktrees (`Ctrl+B Shift+G`) to run additional agents or build/test shells side by side inside the same sandbox and egress allowlist.
+3. Run `sealock-agent` in any new pane to spawn another autonomous instance of the session's agent (extra flags are forwarded, e.g. `sealock-agent --model ...`).
+4. Container-friendly defaults are preconfigured (`onboarding = false`, `default_shell = "/bin/bash"`, sound off, and `herdr.dev` background version/manifest checks disabled so `--net restricted` stays quiet). With `--auth host`, your `~/.config/herdr/config.toml` theme and keybindings are reused in a throwaway copy with those container-safe overrides applied.
 
 ## Agents
 
@@ -136,6 +169,9 @@ For multi-provider agents (`aider` and `opencode`), when specific provider API k
 
 # Java project with Maven Central access allowed
 ./sealock -a claude -t java --allow maven
+
+# Manage multiple Claude panes, worktrees, and shells in one session via Herdr
+./sealock -a claude -t java --herdr --allow maven
 
 # Elixir project with Hex.pm + GitHub access allowed
 ./sealock -a antigravity -t elixir --allow hexpm,github
@@ -187,8 +223,8 @@ Keep the uid-1000 `node` user at `/home/node` intact so bind mounts stay host-ow
 
 ### Adding an agent
 
-1. Add `dockerfiles/agents/<name>.Dockerfile` creating a uid-1000 `node` user at `/home/node`, installing the CLI, and setting `CMD` to the agent's autonomous entrypoint.
-2. Add `agents/<name>.sh` setting `AGENT_CONTAINER_HOME` and `AGENT_DEFAULT_HOSTS=(...)`, defining `agent_prepare_mounts` (honoring `AGENT_AUTH_MODE`: `none` / `env` / `host` and appending to `AGENT_DOCKER_ARGS`), `agent_cleanup`, and optionally `agent_prompt_argv "$1"`.
+1. Add `dockerfiles/agents/<name>.Dockerfile` creating a uid-1000 `node` user at `/home/node`, copying Herdr from `ARG HERDR_IMAGE=sealock-herdr` (`FROM ${HERDR_IMAGE} AS herdr-src`), installing the CLI, and setting `CMD` to the agent's autonomous entrypoint.
+2. Add `agents/<name>.sh` setting `AGENT_CONTAINER_HOME`, `AGENT_CMD=(...)`, and `AGENT_DEFAULT_HOSTS=(...)`, defining `agent_prepare_mounts` (honoring `AGENT_AUTH_MODE`: `none` / `env` / `host` and appending to `AGENT_DOCKER_ARGS`), `agent_cleanup`, and optionally `agent_prompt_argv "$1"`.
 
 ## Testing
 
@@ -204,11 +240,17 @@ node --test tests/test_egress_proxy.mjs
 
 ```
 sealock                           # main CLI entrypoint
+install.sh                        # one-line local curl | sh installer
 check_sensitive.sh                # pre-mount workspace secret scanner
 egress/
   egress.sh                       # preset expansion, sidecar proxy & internal network lifecycle
   presets.conf                    # built-in named outbound host presets
   proxy.mjs                       # zero-dependency allowlisting HTTP/HTTPS CONNECT proxy
+herdr/
+  herdr.sh                        # Herdr image build, host config patching & cleanup
+  config.toml                     # container-friendly default Herdr configuration
+  launch.sh                       # container launcher (boots Herdr and auto-starts agent in pane 1)
+  agent-helper.sh                 # `sealock-agent` helper for spawning extra autonomous agent panes
 agents/
   aider.sh                        # agent plugins (auth modes, default hosts, prompt argv)
   antigravity.sh
@@ -217,6 +259,7 @@ agents/
   gemini.sh
   opencode.sh
 dockerfiles/
+  herdr.Dockerfile                # shared Herdr binary + launcher scratch stage
   proxy.Dockerfile                # hardened sidecar egress proxy image
   agents/
     aider.Dockerfile
@@ -233,4 +276,15 @@ dockerfiles/
 tests/
   test_cli.sh
   test_egress_proxy.mjs
+docs/
+  index.html                      # static GitHub Pages product landing page (SEO + JSON-LD)
+  install.sh                      # mirror of install.sh for custom-domain curl | sh
+  styles.css
+  main.js
+  favicon.svg
+  og-image.png                    # 1200x630 Open Graph / Twitter Card social preview
+  robots.txt
+  sitemap.xml
+  llms.txt
+  site.webmanifest
 ```

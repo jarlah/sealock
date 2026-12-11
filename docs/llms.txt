@@ -1,0 +1,34 @@
+# Sealock
+
+> Network-locked container sandbox for autonomous AI coding agents with built-in Herdr multi-agent workspaces.
+
+Sealock lets engineers run autonomous coding agents (Claude Code, OpenAI Codex CLI, Gemini CLI, Google Antigravity CLI, OpenCode, and Aider) in `--yolo` / `--dangerously-skip-permissions` mode without exposing their host filesystem, long-lived OAuth tokens, cloud metadata endpoints, or unrestricted internet.
+
+## Core Security Model
+
+- **Zero-escape outbound allowlist (`--net restricted`, default)**: Agent containers attach only to a per-session `--internal` Docker/Podman network with no external route and no external DNS. All outbound traffic flows through a hardened read-only sidecar HTTP/HTTPS CONNECT proxy (`sealock-egress-proxy`) enforcing exact, wildcard (`*.example.com`), apex (`.example.com`), and `host:port` rules.
+- **SSRF & DNS-rebinding defense**: The proxy resolves DNS first, validates every IP (including unwrapping IPv4-mapped IPv6 addresses), blocks loopback, link-local, and cloud metadata IPs unconditionally, blocks RFC1918/ULA private IPs unless `--allow-private` is passed, and pins the outbound socket to the verified IP.
+- **Safe credential handling (`--auth env|none|host`)**: Defaults to `--auth env` (forwards only explicit API key env vars by name so secrets never appear in `ps`). Explicit `--auth host` copies strictly allowlisted auth files into `0700`/`0600` throwaway copies deleted on exit, never copying session histories, databases, or sibling directories.
+- **Filesystem isolation & secret scanning**: Mounts only the target directory at `/app` (optionally read-only with `-r`) after scanning for `.env`, private keys, `*.tfvars`, and kubeconfigs.
+- **Hardened non-root containers**: Mapped to host UID/GID (`--user` on Docker; `--userns=keep-id:uid=1000,gid=1000 --group-add keep-groups` on rootless Podman), `--init`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
+
+## Multi-Agent Sessions with Herdr
+
+Every agent and toolchain image includes Herdr (`herdr.dev`). Running `sealock --herdr` (or setting `SEALOCK_HERDR=1`) opens an interactive Herdr workspace in `/app`, auto-starts the selected agent in pane 1, and provides `sealock-agent` to spawn additional autonomous agent instances across split panes, tabs, and git worktrees inside the same sandbox and egress policy.
+
+## Supported Agents & Toolchains
+
+- **Agents (`-a`)**: `claude`, `codex`, `gemini`, `antigravity` (`agy`), `opencode`, `aider`
+- **Toolchains (`-t`)**: `base`, `java` (Temurin JDK 24 + Maven 3.9.11), `elixir` (OTP 28 + Elixir 1.19), `rust` (stable), `node` (Node 20)
+- **Built-in egress presets (`--allow`)**: `maven`, `gradle`, `hexpm`, `npm`, `cargo`, `rustup`, `pypi`, `go`, `github`, `nuget`, `rubygems`, `apt`
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh
+```
+
+## Links
+
+- Source code & documentation: https://github.com/jarlah/sealock
+- CI smoketests (Docker & Podman): https://github.com/jarlah/sealock/actions/workflows/smoketest.yml

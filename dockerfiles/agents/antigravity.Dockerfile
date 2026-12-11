@@ -1,3 +1,6 @@
+ARG HERDR_IMAGE=sealock-herdr
+FROM ${HERDR_IMAGE} AS herdr-src
+
 FROM docker.io/library/debian:bookworm-slim
 
 RUN apt-get update \
@@ -16,6 +19,12 @@ RUN groupadd -g 1000 node \
 # official SHA512-verified bootstrapper (supports linux amd64 and arm64).
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin \
     && rm -rf /root/.cache/antigravity
+
+COPY --from=herdr-src /usr/local/bin/herdr /usr/local/bin/herdr
+COPY --from=herdr-src /usr/local/bin/sealock-herdr-launch /usr/local/bin/sealock-herdr-launch
+COPY --from=herdr-src /usr/local/bin/sealock-agent /usr/local/bin/sealock-agent
+COPY --from=herdr-src /etc/sealock/herdr-config.toml /home/node/.config/herdr/config.toml
+RUN chmod -R 777 /home/node/.config
 
 USER node
 WORKDIR /app

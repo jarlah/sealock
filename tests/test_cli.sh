@@ -50,7 +50,7 @@ assert_not_contains() {
 }
 
 # 1. Bash syntax check for all shell scripts
-for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
+for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/herdr/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
     if bash -n "$f"; then
         pass "bash -n $(basename "$f")"
     else
@@ -65,6 +65,9 @@ assert_contains "$out" "--auth" "--help documents --auth"
 assert_contains "$out" "SEALOCK_NET" "--help documents SEALOCK_NET"
 assert_contains "$out" "SEALOCK_ALLOW" "--help documents SEALOCK_ALLOW"
 assert_contains "$out" "SEALOCK_AUTH" "--help documents SEALOCK_AUTH"
+assert_contains "$out" "--herdr" "--help documents --herdr"
+assert_contains "$out" "--no-herdr" "--help documents --no-herdr"
+assert_contains "$out" "SEALOCK_HERDR" "--help documents SEALOCK_HERDR"
 assert_contains "$out" "antigravity" "--help lists antigravity agent"
 assert_contains "$out" "opencode" "--help lists opencode agent"
 
@@ -95,6 +98,15 @@ expect_fail() {
 }
 
 expect_fail "rejects -c and -p together" "$REPO_DIR/sealock" -c "echo hi" -p "hello"
+expect_fail "rejects --herdr with -c" "$REPO_DIR/sealock" --herdr -c "echo hi"
+expect_fail "rejects --herdr with -p" "$REPO_DIR/sealock" --herdr -p "hello"
+expect_fail "rejects invalid SEALOCK_HERDR" env SEALOCK_HERDR=bogus "$REPO_DIR/sealock" -c "true"
+herdr_env_c_out=$(env SEALOCK_HERDR=1 "$REPO_DIR/sealock" --net none --allow maven -c "true" 2>&1 || true)
+assert_contains "$herdr_env_c_out" "require --net restricted" "SEALOCK_HERDR=1 does not conflict with -c"
+no_herdr_out=$(env SEALOCK_HERDR=bogus "$REPO_DIR/sealock" --no-herdr --net none --allow maven -c "true" 2>&1 || true)
+assert_contains "$no_herdr_out" "require --net restricted" "--no-herdr overrides SEALOCK_HERDR"
+herdr_tty_out=$("$REPO_DIR/sealock" --herdr -d "$(mktemp -d)" </dev/null 2>&1 || true)
+assert_contains "$herdr_tty_out" "TTY" "--herdr requires an interactive TTY"
 expect_fail "rejects unknown option" "$REPO_DIR/sealock" --does-not-exist
 expect_fail "rejects positional argument" "$REPO_DIR/sealock" stray-arg
 expect_fail "rejects invalid --net mode" "$REPO_DIR/sealock" --net bogus
@@ -361,6 +373,182 @@ test_aider_host_narrowing() {
 
 # Verify aider narrows AGENT_DEFAULT_HOSTS to active API keys
 run_isolated "aider narrows AGENT_DEFAULT_HOSTS to active API key provider" test_aider_host_narrowing
+
+# 7. Herdr integration unit tests
+# shellcheck source=../herdr/herdr.sh
+source "$REPO_DIR/herdr/herdr.sh"
+
+assert_eq "0" "$(herdr_parse_bool "" SEALOCK_HERDR)" "herdr_parse_bool empty -> 0"
+assert_eq "0" "$(herdr_parse_bool "false" SEALOCK_HERDR)" "herdr_parse_bool false -> 0"
+assert_eq "1" "$(herdr_parse_bool "1" SEALOCK_HERDR)" "herdr_parse_bool 1 -> 1"
+assert_eq "1" "$(herdr_parse_bool "TRUE" SEALOCK_HERDR)" "herdr_parse_bool TRUE -> 1"
+expect_fail "herdr_parse_bool rejects bogus" herdr_parse_bool "bogus" SEALOCK_HERDR
+
+test_herdr_patch_existing_sections() {
+    tmp_src=$(mktemp)
+    tmp_dst=$(mktemp)
+    trap 'rm -f "${tmp_src:-}" "${tmp_dst:-}"' EXIT
+    cat > "$tmp_src" <<'EOF'
+onboarding = true
+
+[theme]
+name = "tokyo-night"
+
+[terminal] # custom shell
+default_shell = "/bin/zsh"
+new_cwd = "follow"
+
+[update]
+channel = "preview"
+version_check = true
+manifest_check = true
+
+[keys]
+prefix = "ctrl+a"
+
+[[keys.command]]
+key = "prefix+alt+g"
+type = "popup"
+command = "lazygit"
+
+[ui.sound]
+enabled = true
+EOF
+    herdr_patch_host_config "$tmp_src" "$tmp_dst"
+    local patched
+    patched=$(cat "$tmp_dst")
+    grep -Fq 'onboarding = false' <<< "$patched"
+    if grep -Fq 'onboarding = true' <<< "$patched"; then return 1; fi
+    grep -Fq 'name = "tokyo-night"' <<< "$patched"
+    grep -Fq 'prefix = "ctrl+a"' <<< "$patched"
+    grep -Fq 'command = "lazygit"' <<< "$patched"
+    grep -Fq 'default_shell = "/bin/bash"' <<< "$patched"
+    if grep -Fq 'default_shell = "/bin/zsh"' <<< "$patched"; then return 1; fi
+    grep -Fq 'version_check = false' <<< "$patched"
+    grep -Fq 'manifest_check = false' <<< "$patched"
+    if grep -Fq 'version_check = true' <<< "$patched"; then return 1; fi
+    grep -Fq 'enabled = false' <<< "$patched"
+    if grep -Fq 'enabled = true' <<< "$patched"; then return 1; fi
+    [ "$(grep -c '^\[terminal\]' "$tmp_dst")" -eq 1 ]
+    [ "$(grep -c '^\[update\]' "$tmp_dst")" -eq 1 ]
+    [ "$(grep -c '^\[ui\.sound\]' "$tmp_dst")" -eq 1 ]
+}
+run_isolated "herdr_patch_host_config preserves theme/keys and applies container overrides" test_herdr_patch_existing_sections
+
+test_herdr_patch_empty_config() {
+    tmp_src=$(mktemp)
+    tmp_dst=$(mktemp)
+    trap 'rm -f "${tmp_src:-}" "${tmp_dst:-}"' EXIT
+    herdr_patch_host_config "$tmp_src" "$tmp_dst"
+    local patched
+    patched=$(cat "$tmp_dst")
+    grep -Fq 'onboarding = false' <<< "$patched"
+    grep -Fq 'default_shell = "/bin/bash"' <<< "$patched"
+    grep -Fq 'version_check = false' <<< "$patched"
+    grep -Fq 'manifest_check = false' <<< "$patched"
+    grep -Fq 'enabled = false' <<< "$patched"
+}
+run_isolated "herdr_patch_host_config appends missing sections for empty config" test_herdr_patch_empty_config
+
+test_herdr_mounts_isolation() {
+    mkdir -p "$fake_home/.config/herdr"
+    cat > "$fake_home/.config/herdr/config.toml" <<'EOF'
+[theme]
+name = "dracula"
+[terminal]
+default_shell = "/bin/zsh"
+EOF
+    echo 'secret ssh machine' > "$fake_home/.config/herdr/machines.toml"
+
+    export HOME="$fake_home"
+    export TERM="xterm-ghostty"
+    unset COLORTERM
+
+    # env mode: must NOT copy host config, must normalize TERM to xterm-256color
+    HERDR_DOCKER_ARGS=()
+    TMP_HERDR_CONFIG=""
+    herdr_prepare_mounts "env" "/home/node" >/dev/null
+    [ -z "$TMP_HERDR_CONFIG" ]
+    grep -Fq "TERM=xterm-256color" <<< "${HERDR_DOCKER_ARGS[*]}"
+    grep -Fq "COLORTERM=truecolor" <<< "${HERDR_DOCKER_ARGS[*]}"
+    grep -Fq "SHELL=/bin/bash" <<< "${HERDR_DOCKER_ARGS[*]}"
+
+    # host mode: must copy & patch ONLY config.toml (never machines.toml)
+    HERDR_DOCKER_ARGS=()
+    TMP_HERDR_CONFIG=""
+    herdr_prepare_mounts "host" "/home/node" >/dev/null
+    [ -n "$TMP_HERDR_CONFIG" ] && [ -f "$TMP_HERDR_CONFIG" ]
+    grep -Fq 'name = "dracula"' "$TMP_HERDR_CONFIG"
+    grep -Fq 'default_shell = "/bin/bash"' "$TMP_HERDR_CONFIG"
+    grep -Fq 'version_check = false' "$TMP_HERDR_CONFIG"
+    grep -Fq "$TMP_HERDR_CONFIG:/home/node/.config/herdr/config.toml" <<< "${HERDR_DOCKER_ARGS[*]}"
+    if grep -Fq "machines.toml" <<< "${HERDR_DOCKER_ARGS[*]}"; then return 1; fi
+    herdr_cleanup
+    [ -z "$TMP_HERDR_CONFIG" ]
+}
+run_isolated "herdr_prepare_mounts isolates env vs host mode and normalizes TERM" test_herdr_mounts_isolation
+
+test_agent_cmd_defined() {
+    local ag="$1"
+    AGENT_CMD=()
+    # shellcheck source=/dev/null
+    source "$REPO_DIR/agents/${ag}.sh"
+    [ "${#AGENT_CMD[@]}" -gt 0 ]
+}
+for ag in claude codex gemini aider antigravity opencode; do
+    run_isolated "agent '$ag' defines non-empty AGENT_CMD" test_agent_cmd_defined "$ag"
+done
+
+# 8. install.sh tests (offline via local tarball)
+if sh -n "$REPO_DIR/install.sh"; then
+    pass "sh -n install.sh"
+else
+    fail "sh -n install.sh"
+fi
+
+if cmp -s "$REPO_DIR/install.sh" "$REPO_DIR/docs/install.sh"; then
+    pass "install.sh and docs/install.sh are identical"
+else
+    fail "install.sh and docs/install.sh diverged"
+fi
+
+test_install_sh_end_to_end() {
+    tmp_inst=$(mktemp -d)
+    trap 'rm -rf "${tmp_inst:-}"' EXIT
+    local tarball="$tmp_inst/sealock-test.tar.gz"
+    local install_home="$tmp_inst/share/sealock/"
+    local bin_dir="$tmp_inst/bin"
+
+    # Build a GitHub-style archive with a single top-level directory
+    tar -czf "$tarball" \
+        --exclude='.git' \
+        --transform='s,^\.,sealock-main,' \
+        -C "$REPO_DIR" .
+
+    # Fresh install (also tests trailing slash handling on SEALOCK_HOME)
+    SEALOCK_TARBALL_URL="file://$tarball" \
+    SEALOCK_HOME="$install_home" \
+    SEALOCK_BIN_DIR="$bin_dir" \
+        sh "$REPO_DIR/install.sh" >/dev/null
+
+    [ -L "$bin_dir/sealock" ]
+    [ -x "$tmp_inst/share/sealock/sealock" ]
+    [ -x "$tmp_inst/share/sealock/herdr/launch.sh" ]
+    [ -x "$tmp_inst/share/sealock/herdr/agent-helper.sh" ]
+
+    local out
+    out=$("$bin_dir/sealock" --list-presets)
+    grep -Fq "repo1.maven.org" <<< "$out"
+
+    # Idempotent upgrade over existing installation
+    SEALOCK_TARBALL_URL="file://$tarball" \
+    SEALOCK_HOME="$tmp_inst/share/sealock" \
+    SEALOCK_BIN_DIR="$bin_dir" \
+        sh "$REPO_DIR/install.sh" >/dev/null
+    out=$("$bin_dir/sealock" --help)
+    grep -Fq -- "--herdr" <<< "$out"
+}
+run_isolated "install.sh installs and upgrades cleanly via tarball" test_install_sh_end_to_end
 
 echo
 echo "Summary: $PASS passed, $FAIL failed"

@@ -8,6 +8,7 @@
 #          throwaway mount removed on exit.
 
 AGENT_CONTAINER_HOME="/home/node"
+AGENT_CMD=(claude --dangerously-skip-permissions)
 
 AGENT_DEFAULT_HOSTS=(
     "api.anthropic.com"
