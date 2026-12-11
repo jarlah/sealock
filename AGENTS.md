@@ -1,0 +1,108 @@
+# AGENTS.md
+
+Guide for coding agents working in the **Sealock** repository.
+
+## Overview
+
+Sealock is a network-locked container sandbox CLI (`./sealock`) for running autonomous coding agents (`claude`, `codex`, `gemini`, `antigravity`, `opencode`, `aider`) with:
+- Filesystem isolation (target workspace mounted at `/app`, optional `:ro`, pre-mount secret scan)
+- Default-deny outbound egress allowlisting via a hardened sidecar HTTP/HTTPS CONNECT proxy on an `--internal` network
+- Strict credential isolation (`--auth env` by default, `none` for `-c`, opt-in minimal `--auth host`)
+- Composable language toolchain layers (`elixir`, `java`, `node`, `rust`)
+- Multi-agent terminal workspaces via [Herdr](https://herdr.dev) (`--herdr` / `SEALOCK_HERDR=1`)
+- Cross-runtime support for Docker (Engine, rootless, Desktop) and rootless Podman (`RUNTIME=podman` or `docker` aliased to Podman)
+
+## Repository Layout
+
+```
+sealock                           # Main Bash CLI entrypoint (symlink-safe)
+install.sh                        # POSIX sh curl|sh installer (MUST stay identical to docs/install.sh)
+check_sensitive.sh                # Pre-mount workspace secret scanner
+agents/                           # Agent plugins (<name>.sh)
+egress/
+  egress.sh                       # Preset expansion, allowlist validation, sidecar proxy & network lifecycle
+  presets.conf                    # Named outbound host presets (supports @preset references)
+  proxy.mjs                       # Zero-dependency Node.js ESM allowlisting HTTP/HTTPS CONNECT proxy
+herdr/
+  herdr.sh                        # Herdr image build, TERM normalization, host config patching & cleanup
+  config.toml                     # Container-safe default Herdr config
+  launch.sh                       # Container entrypoint (sealock-herdr-launch) for --herdr
+  agent-helper.sh                 # Helper (sealock-agent) to spawn extra agent panes inside --herdr
+dockerfiles/
+  herdr.Dockerfile                # Scratch image carrying herdr binary, launch scripts & default config
+  proxy.Dockerfile                # Hardened sidecar proxy image (node:22-slim)
+  agents/<name>.Dockerfile        # Agent base images (sealock-<agent>)
+  toolchains/<name>.Dockerfile    # Toolchain layer images (sealock-<agent>-<toolchain>)
+tests/
+  test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh tests
+  test_egress_proxy.mjs           # Node test suite for egress/proxy.mjs (rules, SSRF, HTTP/CONNECT, upstream chaining)
+docs/                             # Static GitHub Pages landing page + mirrored docs/install.sh
+.github/workflows/smoketest.yml   # CI: ShellCheck, unit tests, live Docker+Podman egress & build matrix
+```
+
+## Architecture & Invariants
+
+### Container Image Chain
+
+Images layer in three stages:
+1. `sealock-herdr` (`dockerfiles/herdr.Dockerfile`, `FROM scratch`) — Herdr binary, `sealock-herdr-launch`, `sealock-agent`, and `/etc/sealock/herdr-config.toml`.
+2. `sealock-<agent>` (`dockerfiles/agents/<agent>.Dockerfile`) — takes `ARG HERDR_IMAGE=sealock-herdr`, copies Herdr artifacts, installs the agent CLI, and sets the autonomous `CMD`.
+3. `sealock-<agent>-<tc1>[-<tc2>...]` (`dockerfiles/toolchains/<tc>.Dockerfile`) — chained in canonical sorted, deduplicated order (`-t node,java` and `-t java,node` both produce `sealock-<agent>-java-node`), each taking `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}` of the previous layer and preserving `WORKDIR /app` and `CMD`.
+
+### Docker & Rootless Podman Rules (Critical)
+
+- **UID/GID 1000 `node` user**: Docker runs with `--user "$(id -u):$(id -g)"`; rootless Podman runs with `--userns=keep-id:uid=1000,gid=1000 --group-add keep-groups` (required on LDAP/AD hosts so `crun` does not fail `setgroups`). Every agent Dockerfile **must** define uid/gid `1000` user `node` with `HOME=/home/node`, world-writable `/home/node` and `/home/node/.config`, and `/app` owned by `node:node`.
+- **Toolchain Dockerfiles**: Must start with `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}` / `USER root`, prepend to `${PATH}` (never overwrite it), make shared caches/homes writable for arbitrary UIDs, avoid altering `WORKDIR`/`CMD`, and finish with `USER node`.
+- **Podman short-name qualification**: When `IS_PODMAN=1`, local base image `--build-arg` refs must be prefixed with `localhost/` (e.g. `localhost/sealock-claude`) so enforcing short-name resolution never prompts interactively.
+
+### Agent Plugin Contract (`agents/<name>.sh`)
+
+Each plugin is sourced by `sealock` and must provide:
+- `AGENT_CONTAINER_HOME="/home/node"`
+- `AGENT_CMD=(...)` — autonomous command used by `--herdr` (`sealock-herdr-launch` / `sealock-agent`)
+- `AGENT_DEFAULT_HOSTS=(...)` — default outbound API endpoints allowed in `--net restricted`
+- `agent_prepare_mounts` — reads `AGENT_AUTH_MODE` (`none` | `env` | `host`) and appends flags to `AGENT_DOCKER_ARGS`
+- `agent_cleanup` — removes all temporary files/dirs (invoked via `EXIT`/`INT`/`TERM` traps)
+- Optional `agent_prompt_argv "$prompt"` — populates `AGENT_PROMPT_ARGV` for `-p`/`--prompt`
+
+Security rules for plugins:
+- Forward env secrets **by name only** (`-e VAR`, never `-e VAR=VALUE`) so values never appear in `ps`.
+- Never copy host files in `none` or `env` modes (except generated non-secret config like Antigravity's `modelProvider` stub).
+- In `host` mode, copy only strictly allowlisted credential/config files into `0700`/`0600` temp copies — never session histories, logs, SQLite DBs, or sibling tool directories (e.g. `~/.gemini/antigravity-cli/brain/`).
+- Multi-provider agents (`aider`, `opencode`) narrow `AGENT_DEFAULT_HOSTS` to active API key providers in `env` mode.
+
+### Egress Proxy (`egress/`)
+
+- In `--net restricted` (default), `egress_start` creates a per-session `--internal` network (agent + proxy) and an external bridge network (proxy only). The agent container has no direct route or external DNS.
+- `egress/proxy.mjs` is zero-dependency Node.js ESM enforcing default-deny host rules, default port restriction (80/443 unless `:port`), DNS-first SSRF/rebinding checks (unwrapping `::ffff:` IPv4-mapped IPv6, blocking loopback/link-local/metadata always, blocking RFC1918/CGNAT/ULA unless `--allow-private`), Host-header normalization, and optional upstream corporate proxy chaining.
+- Container proxy wiring injects `HTTP_PROXY`/`HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1`, `GRADLE_OPTS`, `MAVEN_OPTS`, and `MAVEN_ARGS=-gs /tmp/egress-maven-settings.xml`.
+
+### Herdr (`herdr/`)
+
+- Preinstalled in all agent images; enabled interactively with `--herdr` or `SEALOCK_HERDR=1` (automatically bypassed for `-c`/`-p` when set via env; rejected if `--herdr` is passed explicitly with `-c`/`-p`).
+- `herdr/herdr.sh` normalizes unknown `$TERM` values (e.g. `xterm-ghostty`) to `xterm-256color` and patches copied host `config.toml` (`--auth host`) with container-safe overrides (`onboarding = false`, `default_shell = "/bin/bash"`, `update.{version,manifest}_check = false`, `ui.sound.enabled = false`). Never copies `machines.toml` or sockets.
+
+### Synced Files & Compatibility
+
+- **`install.sh` == `docs/install.sh`**: Must remain byte-for-byte identical (enforced by `tests/test_cli.sh`).
+- **Docs & Landing Page**: When changing CLI flags, agents, toolchains, or presets, update `sealock` (`_print_usage`), `README.md`, `docs/index.html`, `docs/main.js`, and `docs/llms.txt` as appropriate.
+- **Shell portability**: `install.sh` is POSIX `sh` (`#!/bin/sh`, `set -eu`). `egress/egress.sh` avoids Bash 4+ associative arrays for Bash 3.2 compatibility. Preserve legacy `AGENT_NET`/`AGENT_ALLOW`/`AGENT_AUTH` env fallbacks behind `SEALOCK_*`.
+
+## Validation & Testing
+
+Run all checks locally before finishing changes (matches `.github/workflows/smoketest.yml`):
+
+```sh
+# 1. ShellCheck (exact CI invocations)
+shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
+shellcheck -s sh install.sh docs/install.sh
+shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh
+
+# 2. CLI, presets, sensitive-file scanner, plugin auth isolation, Herdr & install.sh tests
+./tests/test_cli.sh
+
+# 3. Egress proxy unit & live HTTP/CONNECT/SSRF integration tests
+node --test tests/test_egress_proxy.mjs
+```
+
+For Dockerfile or runtime changes, smoke-test offline with `./sealock -a <agent> -t <toolchain> -d "$(mktemp -d)" --net none -c '<check>'` (and test with `RUNTIME=podman` when available).

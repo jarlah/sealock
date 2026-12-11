@@ -12,7 +12,7 @@ Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless
 - **Outbound network allowlisting by default** — the agent container runs on an isolated `--internal` network with no direct internet route or external DNS. All outbound traffic goes through a hardened sidecar allowlisting HTTP/HTTPS proxy permitting only the agent's API endpoints plus any hosts or presets you explicitly allow (`--allow maven`, `--allow hexpm`, `--allow repo.example.com`, etc.).
 - **Safe credential handling** — host login files are **never copied automatically**. By default (`--auth env`), only explicit API key environment variables are forwarded (passed by name so secrets never appear in `ps`). Host login reuse requires explicit opt-in (`--auth host`), copying only strictly allowlisted auth files into `0700`/`0600` throwaway copies deleted on exit.
 - **Hardened containers** — non-root user mapped to your host UID/GID, `--init`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
-- **Per-session toolchains** — layer Elixir, Java/Maven, Node 20, or Rust onto any agent without polluting the host.
+- **Per-session toolchains** — layer one or more toolchains (Elixir, Java/Maven, Node 20, Rust) onto any agent (e.g. `-t java,node` or `-t elixir -t rust`) without polluting the host.
 - **Multi-agent workspaces with [Herdr](https://herdr.dev)** — `herdr` is preinstalled in every image; pass `--herdr` to manage multiple parallel agent panes, git worktrees, and shell tabs inside a single locked-down session.
 
 ## Requirements
@@ -51,7 +51,7 @@ sealock [options]
 | `-a`, `--agent <name>` | Agent to run (see [Agents](#agents)) | `claude` |
 | `-d`, `--dir <path>` | Working directory mounted at `/app` | current directory |
 | `-r`, `--readonly` | Mount the working directory read-only | off |
-| `-t`, `--toolchain <name>` | Language toolchain (see [Toolchains](#toolchains)) | `base` |
+| `-t`, `--toolchain <name>` | Language toolchain(s), repeatable and comma-separated (e.g. `-t java,node`; see [Toolchains](#toolchains)) | `base` |
 | `-c`, `--command <cmd>` | Run a shell command non-interactively (overrides agent CMD) | — |
 | `-p`, `--prompt <text>` | Send a single prompt to the agent non-interactively, then exit | — |
 | `--herdr` | Launch an interactive [Herdr](https://herdr.dev) workspace and auto-start the selected agent in pane 1 | off |
@@ -170,6 +170,9 @@ For multi-provider agents (`aider` and `opencode`), when specific provider API k
 # Java project with Maven Central access allowed
 ./sealock -a claude -t java --allow maven
 
+# Full-stack Java + Node 20 project (stack multiple toolchains with commas or repeated -t)
+./sealock -a claude -t java,node --allow maven,npm
+
 # Manage multiple Claude panes, worktrees, and shells in one session via Herdr
 ./sealock -a claude -t java --herdr --allow maven
 
@@ -200,7 +203,7 @@ RUNTIME=podman ./sealock -t rust --allow cargo
 
 ## Toolchains
 
-Each toolchain is a Dockerfile in `dockerfiles/toolchains/` built on top of the selected agent base via `--build-arg BASE_IMAGE=sealock-<agent>`.
+Each toolchain is a Dockerfile in `dockerfiles/toolchains/` built on top of the previous layer via `--build-arg BASE_IMAGE=...`. Pass `-t` multiple times or comma-separated (e.g. `-t java,node` or `-t elixir -t rust`) to stack multiple toolchains onto one agent. Names are sorted and deduplicated canonically so `-t node,java` and `-t java,node` reuse the same cached image (`sealock-<agent>-java-node`).
 
 | Toolchain | Adds |
 | --- | --- |

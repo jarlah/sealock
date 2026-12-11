@@ -471,7 +471,7 @@
             </div>
             <h3>Composable Toolchains</h3>
             <p>
-              Layer Java 24 + Maven, Elixir 1.19 + OTP 28, Rust (stable), or Node 20 onto any agent with <code>-t &lt;toolchain&gt;</code>. Maven, Gradle, and Node proxy settings are wired automatically.
+              Layer Java 24 + Maven, Elixir 1.19 + OTP 28, Rust (stable), and Node 20 onto any agent &mdash; singly or stacked (<code>-t java,node</code>). Maven, Gradle, and Node proxy settings are wired automatically.
             </p>
           </article>
 
@@ -585,7 +585,7 @@
         <div class="section-head">
           <div class="section-kicker">Interactive Configurator</div>
           <h2>Compose your Sealock session.</h2>
-          <p>Pick an agent, toolchain, and outbound allowlist presets &mdash; copy the exact command ready for your terminal.</p>
+          <p>Pick an agent, one or more toolchains, and outbound allowlist presets &mdash; copy the exact command ready for your terminal.</p>
         </div>
 
         <div class="builder">
@@ -604,7 +604,7 @@
               </div>
 
               <div class="control-group">
-                <span class="control-label">2. Language Toolchain</span>
+                <span class="control-label">2. Language Toolchains (stackable)</span>
                 <div class="pill-row">
                   <button class="pill" type="button" data-toolchain="base">base</button>
                   <button class="pill active" type="button" data-toolchain="java">java (JDK 24 + Maven)</button>

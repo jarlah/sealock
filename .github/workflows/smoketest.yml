@@ -91,6 +91,15 @@ jobs:
             --no-agent-hosts \
             -c 'mix hex.info jason'
 
+      - name: Verify stacked multi-toolchain build (-t node,java)
+        run: |
+          ./sealock \
+            -a antigravity \
+            -t node,java \
+            -d "$(mktemp -d)" \
+            --net none \
+            -c 'agy --version && java -version && mvn --version && node --version && npm --version && herdr --version'
+
   build:
     name: ${{ matrix.runtime }} / ${{ matrix.agent }} / ${{ matrix.toolchain }}
     runs-on: ubuntu-latest

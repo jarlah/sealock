@@ -19,7 +19,7 @@ Every agent and toolchain image includes Herdr (`herdr.dev`). Running `sealock -
 ## Supported Agents & Toolchains
 
 - **Agents (`-a`)**: `claude`, `codex`, `gemini`, `antigravity` (`agy`), `opencode`, `aider`
-- **Toolchains (`-t`)**: `base`, `java` (Temurin JDK 24 + Maven 3.9.11), `elixir` (OTP 28 + Elixir 1.19), `rust` (stable), `node` (Node 20)
+- **Toolchains (`-t`, stackable via `-t java,node` or repeated `-t`)**: `base`, `java` (Temurin JDK 24 + Maven 3.9.11), `elixir` (OTP 28 + Elixir 1.19), `rust` (stable), `node` (Node 20)
 - **Built-in egress presets (`--allow`)**: `maven`, `gradle`, `hexpm`, `npm`, `cargo`, `rustup`, `pypi`, `go`, `github`, `nuget`, `rubygems`, `apt`
 
 ## Install

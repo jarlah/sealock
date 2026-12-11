@@ -23,7 +23,7 @@
 
   const state = {
     agent: "claude",
-    toolchain: "java",
+    toolchains: new Set(["java"]),
     presets: new Set(["maven"]),
     herdr: true,
     readonly: false,
@@ -31,6 +31,10 @@
     offline: false,
     logEgress: false,
   };
+
+  function sortedToolchains() {
+    return Array.from(state.toolchains).sort();
+  }
 
   const cmdEl = document.getElementById("builder-cmd");
   const outAgent = document.getElementById("sum-agent");
@@ -46,8 +50,9 @@
     if (state.agent !== "claude") {
       parts.push("-a", state.agent);
     }
-    if (state.toolchain !== "base") {
-      parts.push("-t", state.toolchain);
+    const toolchains = sortedToolchains();
+    if (toolchains.length > 0) {
+      parts.push("-t", toolchains.join(","));
     }
     if (state.herdr) {
       parts.push("--herdr");
@@ -82,8 +87,13 @@
     document.querySelectorAll("[data-agent]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.agent === state.agent);
     });
+    const toolchains = sortedToolchains();
     document.querySelectorAll("[data-toolchain]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.toolchain === state.toolchain);
+      const tc = btn.dataset.toolchain;
+      btn.classList.toggle(
+        "active",
+        tc === "base" ? toolchains.length === 0 : state.toolchains.has(tc)
+      );
     });
     document.querySelectorAll("[data-preset]").forEach((btn) => {
       btn.classList.toggle("active", !state.offline && state.presets.has(btn.dataset.preset));
@@ -99,9 +109,9 @@
 
     // Update live security summary
     outAgent.textContent =
-      state.toolchain === "base"
+      toolchains.length === 0
         ? `sealock-${state.agent}`
-        : `sealock-${state.agent}-${state.toolchain}`;
+        : `sealock-${state.agent}-${toolchains.join("-")}`;
 
     if (state.offline) {
       outNet.textContent = "none (0 outbound hosts)";
@@ -139,7 +149,14 @@
 
   document.querySelectorAll("[data-toolchain]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.toolchain = btn.dataset.toolchain;
+      const tc = btn.dataset.toolchain;
+      if (tc === "base") {
+        state.toolchains.clear();
+      } else if (state.toolchains.has(tc)) {
+        state.toolchains.delete(tc);
+      } else {
+        state.toolchains.add(tc);
+      }
       render();
     });
   });

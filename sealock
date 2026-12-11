@@ -5,7 +5,7 @@ set -euo pipefail
 TARGET_DIR=$(pwd)
 READONLY=""
 AGENT="claude"
-TOOLCHAIN="base"
+TOOLCHAIN_ARGS=()
 COMMAND=""
 PROMPT=""
 NET_MODE="${SEALOCK_NET:-${AGENT_NET:-restricted}}"
@@ -67,7 +67,8 @@ _print_usage() {
     list_values "$AGENT_DOCKERFILES_DIR" "Dockerfile"
     echo "  -d, --dir <path>         Directory to mount at /app (default: current directory)"
     echo "  -r, --readonly           Mount working directory read-only"
-    echo "  -t, --toolchain <name>   Language toolchain (default: base). Available:"
+    echo "  -t, --toolchain <name>   Language toolchain (default: base). Repeatable and"
+    echo "                           comma-separated to stack multiple (e.g. -t java,node). Available:"
     echo "          - base"
     list_values "$TOOLCHAINS_DIR" "Dockerfile"
     echo "  -c, --command <cmd>      Run a shell command non-interactively (overrides agent CMD)"
@@ -154,11 +155,12 @@ while [ "$#" -gt 0 ]; do
             ;;
         -t|--toolchain)
             require_arg "$1" "${2:-}"
-            TOOLCHAIN="$2"
+            TOOLCHAIN_ARGS+=("$2")
             shift 2
             ;;
         --toolchain=*)
-            TOOLCHAIN="${1#*=}"
+            require_arg "--toolchain" "${1#*=}"
+            TOOLCHAIN_ARGS+=("${1#*=}")
             shift
             ;;
         -c|--command)
@@ -320,12 +322,57 @@ if [ ! -f "$AGENT_PLUGIN" ] || [ ! -f "$AGENT_DOCKERFILE" ]; then
     usage 1
 fi
 
-if [ "$TOOLCHAIN" != "base" ]; then
-    TOOLCHAIN_DOCKERFILE="$TOOLCHAINS_DIR/${TOOLCHAIN}.Dockerfile"
-    if [ ! -f "$TOOLCHAIN_DOCKERFILE" ]; then
-        echo "Error: unknown toolchain '$TOOLCHAIN' (missing $TOOLCHAIN_DOCKERFILE)" >&2
-        usage 1
-    fi
+_raw_toolchains=()
+for _tc_arg in ${TOOLCHAIN_ARGS[@]+"${TOOLCHAIN_ARGS[@]}"}; do
+    _tc_rem="$_tc_arg"
+    _tc_done=0
+    while :; do
+        case "$_tc_rem" in
+            *,*)
+                _tc_item="${_tc_rem%%,*}"
+                _tc_rem="${_tc_rem#*,}"
+                ;;
+            *)
+                _tc_item="$_tc_rem"
+                _tc_rem=""
+                _tc_done=1
+                ;;
+        esac
+        _tc_item=$(printf '%s' "$_tc_item" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        if [ -z "$_tc_item" ]; then
+            echo "Error: empty toolchain name in '$_tc_arg'" >&2
+            usage 1
+        fi
+        case "$_tc_item" in
+            base)
+                ;;
+            */*|.|..|*[!a-zA-Z0-9._-]*)
+                echo "Error: invalid toolchain name '$_tc_item'" >&2
+                usage 1
+                ;;
+            *)
+                if [ ! -f "$TOOLCHAINS_DIR/${_tc_item}.Dockerfile" ]; then
+                    echo "Error: unknown toolchain '$_tc_item' (missing $TOOLCHAINS_DIR/${_tc_item}.Dockerfile)" >&2
+                    usage 1
+                fi
+                _raw_toolchains+=("$_tc_item")
+                ;;
+        esac
+        if [ "$_tc_done" -eq 1 ]; then
+            break
+        fi
+    done
+done
+
+# Sort and deduplicate toolchains so e.g. `-t node,java` and `-t java,node`
+# resolve to the same canonical image tag and reuse cached layers.
+TOOLCHAINS=()
+if [ "${#_raw_toolchains[@]}" -gt 0 ]; then
+    while IFS= read -r _tc; do
+        if [ -n "$_tc" ]; then
+            TOOLCHAINS+=("$_tc")
+        fi
+    done < <(printf '%s\n' "${_raw_toolchains[@]}" | LC_ALL=C sort -u)
 fi
 
 if [ "$HERDR_MODE" -eq 1 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
@@ -395,8 +442,12 @@ fi
 
 AGENT_BASE_IMAGE="sealock-${AGENT}"
 IMAGE_TAG="$AGENT_BASE_IMAGE"
-if [ "$TOOLCHAIN" != "base" ]; then
-    IMAGE_TAG="${AGENT_BASE_IMAGE}-${TOOLCHAIN}"
+TOOLCHAIN_LABEL="base"
+if [ "${#TOOLCHAINS[@]}" -gt 0 ]; then
+    TOOLCHAIN_LABEL=$(IFS='+'; printf '%s' "${TOOLCHAINS[*]}")
+    for _tc in "${TOOLCHAINS[@]}"; do
+        IMAGE_TAG="${IMAGE_TAG}-${_tc}"
+    done
 fi
 
 IS_PODMAN=0
@@ -409,12 +460,10 @@ if [ "$NO_BUILD" -eq 0 ]; then
     herdr_build_image
 
     HERDR_BUILD_REF="$HERDR_IMAGE"
-    BASE_BUILD_REF="$AGENT_BASE_IMAGE"
     if [ "$IS_PODMAN" -eq 1 ]; then
         # Fully qualify local image refs on Podman so hosts with enforcing
         # short-name resolution never prompt interactively during build.
         HERDR_BUILD_REF="localhost/$HERDR_IMAGE"
-        BASE_BUILD_REF="localhost/$AGENT_BASE_IMAGE"
     fi
 
     echo "Building $AGENT_BASE_IMAGE..."
@@ -424,14 +473,21 @@ if [ "$NO_BUILD" -eq 0 ]; then
         -f "$AGENT_DOCKERFILE" \
         "$AGENT_DOCKERFILES_DIR"
 
-    if [ "$TOOLCHAIN" != "base" ]; then
-        echo "Building $IMAGE_TAG..."
+    _prev_image="$AGENT_BASE_IMAGE"
+    for _tc in ${TOOLCHAINS[@]+"${TOOLCHAINS[@]}"}; do
+        _next_image="${_prev_image}-${_tc}"
+        _base_ref="$_prev_image"
+        if [ "$IS_PODMAN" -eq 1 ]; then
+            _base_ref="localhost/$_prev_image"
+        fi
+        echo "Building $_next_image..."
         "$RUNTIME" build \
-            -t "$IMAGE_TAG" \
-            --build-arg "BASE_IMAGE=$BASE_BUILD_REF" \
-            -f "$TOOLCHAIN_DOCKERFILE" \
+            -t "$_next_image" \
+            --build-arg "BASE_IMAGE=$_base_ref" \
+            -f "$TOOLCHAINS_DIR/${_tc}.Dockerfile" \
             "$TOOLCHAINS_DIR"
-    fi
+        _prev_image="$_next_image"
+    done
 fi
 
 NET_DOCKER_ARGS=()
@@ -453,7 +509,7 @@ HERDR_LABEL=""
 if [ "$HERDR_MODE" -eq 1 ]; then
     HERDR_LABEL=", herdr"
 fi
-echo "Starting $AGENT ($TOOLCHAIN$HERDR_LABEL) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
+echo "Starting $AGENT ($TOOLCHAIN_LABEL$HERDR_LABEL) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
 
 USER_ARGS=(--user "$(id -u):$(id -g)")
 if [ "$IS_PODMAN" -eq 1 ]; then

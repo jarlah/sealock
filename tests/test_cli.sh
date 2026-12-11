@@ -121,6 +121,12 @@ expect_fail "rejects --allow with --net none" "$REPO_DIR/sealock" --net none --a
 expect_fail "rejects --allow with --net unrestricted" "$REPO_DIR/sealock" --net unrestricted --allow maven
 expect_fail "rejects unknown agent" "$REPO_DIR/sealock" -a nonexistent
 expect_fail "rejects unknown toolchain" "$REPO_DIR/sealock" -t nonexistent
+expect_fail "rejects unknown toolchain in list" "$REPO_DIR/sealock" -t java,nonexistent
+expect_fail "rejects trailing comma in -t" "$REPO_DIR/sealock" -t java,
+expect_fail "rejects leading comma in -t" "$REPO_DIR/sealock" -t ,java
+expect_fail "rejects empty segment in -t" "$REPO_DIR/sealock" -t java,,node
+expect_fail "rejects empty --toolchain=" "$REPO_DIR/sealock" --toolchain=
+expect_fail "rejects path traversal in -t" "$REPO_DIR/sealock" -t ../agents/claude
 expect_fail "rejects non-existent directory" "$REPO_DIR/sealock" -d /nonexistent-dir-xyz-12345
 expect_fail "rejects URL with scheme in --allow" "$REPO_DIR/sealock" -d "$(mktemp -d)" --allow "https://repo1.maven.org" -c "true"
 expect_fail "rejects bare wildcard in --allow" "$REPO_DIR/sealock" -d "$(mktemp -d)" --allow "*" -c "true"
@@ -549,6 +555,86 @@ test_install_sh_end_to_end() {
     grep -Fq -- "--herdr" <<< "$out"
 }
 run_isolated "install.sh installs and upgrades cleanly via tarball" test_install_sh_end_to_end
+
+# 9. Multi-toolchain chaining, sorting, deduping, --no-build & Podman qualification tests
+test_multi_toolchain_docker_build_chain() {
+    local mock_rt log_file out
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-docker"
+    log_file="$tmp_dir/calls.log"
+    cat > "$mock_rt" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    echo "Docker version 27.0.0"
+    exit 0
+fi
+printf '%s\n' "$*" >> "$MOCK_LOG"
+EOF
+    chmod +x "$mock_rt"
+
+    # Mixed comma-separated, repeatable, duplicate, whitespace & base -> canonical java+node
+    out=$(MOCK_LOG="$log_file" RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a claude -t " node , java " -t java -t base -d "$tmp_dir" --net none -c "true")
+    grep -Fq "Starting claude (java+node)" <<< "$out"
+
+    local lines
+    lines=$(cat "$log_file")
+    [ "$(grep -c '^build ' "$log_file")" -eq 4 ]
+    grep -Fq 'build -t sealock-herdr ' <<< "$lines"
+    grep -Fq 'build -t sealock-claude --build-arg HERDR_IMAGE=sealock-herdr ' <<< "$lines"
+    grep -Fq 'build -t sealock-claude-java --build-arg BASE_IMAGE=sealock-claude -f ' <<< "$lines"
+    grep -Fq 'java.Dockerfile' <<< "$lines"
+    grep -Fq 'build -t sealock-claude-java-node --build-arg BASE_IMAGE=sealock-claude-java -f ' <<< "$lines"
+    grep -Fq 'node.Dockerfile' <<< "$lines"
+    grep -Fq -- '--entrypoint sh sealock-claude-java-node -c true' <<< "$lines"
+
+    # --no-build with stacked toolchains skips all builds and runs canonical image
+    : > "$log_file"
+    out=$(MOCK_LOG="$log_file" RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a codex --toolchain=rust,elixir --no-build -d "$tmp_dir" --net none -c "true")
+    grep -Fq "Starting codex (elixir+rust)" <<< "$out"
+    [ "$(grep -c '^build ' "$log_file")" -eq 0 ]
+    grep -Fq -- '--entrypoint sh sealock-codex-elixir-rust -c true' "$log_file"
+
+    # -t base alone builds only herdr + agent base
+    : > "$log_file"
+    out=$(MOCK_LOG="$log_file" RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a claude -t base -d "$tmp_dir" --net none -c "true")
+    grep -Fq "Starting claude (base)" <<< "$out"
+    [ "$(grep -c '^build ' "$log_file")" -eq 2 ]
+    grep -Fq -- '--entrypoint sh sealock-claude -c true' "$log_file"
+}
+run_isolated "multi-toolchain chains builds, sorts/dedupes, and respects --no-build" test_multi_toolchain_docker_build_chain
+
+test_multi_toolchain_podman_qualification() {
+    local mock_rt log_file lines
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-podman"
+    log_file="$tmp_dir/calls.log"
+    cat > "$mock_rt" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+    echo "podman version 5.0.0"
+    exit 0
+fi
+printf '%s\n' "$*" >> "$MOCK_LOG"
+EOF
+    chmod +x "$mock_rt"
+
+    MOCK_LOG="$log_file" RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a antigravity -t node -t java -d "$tmp_dir" --net none -c "true" >/dev/null
+
+    lines=$(cat "$log_file")
+    [ "$(grep -c '^build ' "$log_file")" -eq 4 ]
+    grep -Fq 'build -t sealock-antigravity --build-arg HERDR_IMAGE=localhost/sealock-herdr ' <<< "$lines"
+    grep -Fq 'build -t sealock-antigravity-java --build-arg BASE_IMAGE=localhost/sealock-antigravity ' <<< "$lines"
+    grep -Fq 'build -t sealock-antigravity-java-node --build-arg BASE_IMAGE=localhost/sealock-antigravity-java ' <<< "$lines"
+    grep -Fq -- '--userns=keep-id:uid=1000,gid=1000' <<< "$lines"
+    grep -Fq -- '--entrypoint sh sealock-antigravity-java-node -c true' <<< "$lines"
+}
+run_isolated "multi-toolchain qualifies intermediate BASE_IMAGE refs with localhost/ on Podman" test_multi_toolchain_podman_qualification
 
 echo
 echo "Summary: $PASS passed, $FAIL failed"
