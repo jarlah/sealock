@@ -1,0 +1,97 @@
+#!/bin/bash
+# Stand-in container runtime used by record-demo.sh (set as RUNTIME).
+#
+# What is simulated: image builds (sleeps) and the container itself.
+# What is real: the egress proxy. `start` launches the repository's
+# egress/proxy.mjs on 127.0.0.1 with the allowlist sealock passed to
+# `create`, `logs` returns its log, and `run ... -c CMD` executes CMD on the
+# host with HTTP(S)_PROXY pointing at that proxy, so allow/deny results in
+# the recording come from the real proxy.
+set -u
+
+state="${SIM_STATE:?SIM_STATE must point at a scratch directory}"
+repo="${SIM_REPO:?SIM_REPO must point at the sealock checkout}"
+workdir="${SIM_WORKDIR:?SIM_WORKDIR must point at the demo workspace}"
+
+proxy_port() {
+    sed -n 's/^EGRESS_LISTEN_PORT=//p' "$state/proxy.env" 2>/dev/null | tail -n 1
+}
+
+case "${1:-}" in
+    --version)
+        echo "Docker version 27.0.0 (sealock demo simulation)"
+        ;;
+    build)
+        # build -t <image> ...: pace the stages so the gates visibly swing.
+        case "${3:-}" in
+            sealock-herdr) sleep 0.9 ;;
+            sealock-egress-proxy) sleep 1.0 ;;
+            sealock-*-*) sleep 1.6 ;;
+            *) sleep 1.8 ;;
+        esac
+        ;;
+    create)
+        # Remember the proxy container's environment for `start`.
+        : > "$state/proxy.env"
+        shift
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = "-e" ] && [ "$#" -ge 2 ]; then
+                printf '%s\n' "$2" >> "$state/proxy.env"
+                shift
+            fi
+            shift
+        done
+        ;;
+    start)
+        (
+            while IFS= read -r kv; do
+                export "${kv?}"
+            done < "$state/proxy.env"
+            export EGRESS_LISTEN_HOST=127.0.0.1
+            # Chain to the host's own proxy, if it needs one to reach the internet.
+            export UPSTREAM_HTTP_PROXY="${SIM_UPSTREAM_PROXY:-}"
+            export UPSTREAM_HTTPS_PROXY="${SIM_UPSTREAM_PROXY:-}"
+            exec node "$repo/egress/proxy.mjs" > "$state/proxy.log" 2>&1
+        ) &
+        echo "$!" > "$state/proxy.pid"
+        sleep 0.6
+        ;;
+    logs)
+        cat "$state/proxy.log" 2>/dev/null
+        ;;
+    inspect)
+        case "${3:-}" in
+            *State.Running*) echo "true" ;;
+            *) echo "127.0.0.1" ;;
+        esac
+        ;;
+    rm)
+        if [ -f "$state/proxy.pid" ]; then
+            kill "$(cat "$state/proxy.pid")" 2>/dev/null
+            rm -f "$state/proxy.pid"
+        fi
+        ;;
+    run)
+        cmd=""
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = "-c" ] && [ "$#" -ge 2 ]; then
+                cmd="$2"
+                break
+            fi
+            shift
+        done
+        if [ -z "$cmd" ]; then
+            # Interactive session: the agent would take over the terminal
+            # here, which is where the startup recording ends.
+            sleep 1
+            exit 0
+        fi
+        proxy="http://127.0.0.1:$(proxy_port)"
+        cd "$workdir" || exit 1
+        env -u NO_PROXY -u no_proxy \
+            HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" http_proxy="$proxy" https_proxy="$proxy" \
+            sh -c "$cmd"
+        exit $?
+        ;;
+esac
+exit 0

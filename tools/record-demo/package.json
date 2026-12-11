@@ -1,0 +1,16 @@
+{
+  "name": "sealock-record-demo",
+  "private": true,
+  "description": "Renders the landing page terminal recordings (see README.md)",
+  "dependencies": {
+    "@xterm/xterm": "6.0.0"
+  },
+  "peerDependencies": {
+    "playwright": ">=1.40"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    }
+  }
+}

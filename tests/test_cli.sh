@@ -50,7 +50,7 @@ assert_not_contains() {
 }
 
 # 1. Bash syntax check for all shell scripts
-for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/herdr/*.sh "$REPO_DIR"/splash/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
+for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/herdr/*.sh "$REPO_DIR"/splash/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh "$REPO_DIR"/tools/record-demo/record-demo.sh "$REPO_DIR"/tools/record-demo/sim-runtime; do
     if bash -n "$f"; then
         pass "bash -n $(basename "$f")"
     else

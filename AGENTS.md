@@ -40,6 +40,8 @@ tests/
   test_egress_proxy.mjs           # Node test suite for egress/proxy.mjs (rules, SSRF, HTTP/CONNECT, upstream chaining)
 docs/                             # Static GitHub Pages landing page + mirrored docs/install.sh
   media/                          # Terminal recordings (MP4/WebM + poster PNG) embedded in the landing page
+tools/
+  record-demo/                    # Re-records the docs/media/ terminal videos (record-demo.sh, simulated runtime; see its README)
 .github/workflows/smoketest.yml   # CI: ShellCheck, unit tests, live Docker+Podman egress & build matrix
 ```
 
@@ -96,7 +98,7 @@ Security rules for plugins:
 
 - **`install.sh` == `docs/install.sh`**: Must remain byte-for-byte identical (enforced by `tests/test_cli.sh`).
 - **Docs & Landing Page**: When changing CLI flags, agents, toolchains, or presets, update `sealock` (`_print_usage`), `README.md`, `docs/index.html`, `docs/main.js`, and `docs/llms.txt` as appropriate.
-- **Landing page recordings**: The terminals on the landing page are videos of real Sealock output in `docs/media/` (`sealock-startup.*`, `sealock-egress.*`), each with a hidden text transcript next to its `<video>` in `docs/index.html`. When startup output, the splash art, the summary line, or the egress block summary changes, re-record them and update the transcripts; never hand-write terminal output there.
+- **Landing page recordings**: The terminals on the landing page are videos of real Sealock output in `docs/media/` (`sealock-startup.*`, `sealock-egress.*`), each with a hidden text transcript next to its `<video>` in `docs/index.html`. When startup output, the splash art, the summary line, or the egress block summary changes, re-record them with `tools/record-demo/record-demo.sh` (needs Node with Playwright, Python 3 and ffmpeg; no container runtime) and update the transcripts; never hand-write terminal output there.
 - **Shell portability**: `install.sh` is POSIX `sh` (`#!/bin/sh`, `set -eu`). `egress/egress.sh` and `splash/splash.sh` avoid Bash 4+ associative arrays for Bash 3.2 compatibility. Preserve legacy `AGENT_NET`/`AGENT_ALLOW`/`AGENT_AUTH` env fallbacks behind `SEALOCK_*`.
 
 ## Validation & Testing
@@ -108,6 +110,7 @@ Run all checks locally before finishing changes (matches `.github/workflows/smok
 shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
 shellcheck -s sh install.sh docs/install.sh
 shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh splash/splash.sh
+shellcheck tools/record-demo/record-demo.sh tools/record-demo/sim-runtime
 
 # 2. CLI, presets, sensitive-file scanner, plugin auth isolation, Herdr & install.sh tests
 ./tests/test_cli.sh
