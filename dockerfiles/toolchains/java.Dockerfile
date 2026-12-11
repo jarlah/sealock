@@ -24,6 +24,8 @@ RUN apt-get update \
     && curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o /tmp/maven.tar.gz \
     && tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1 \
     && rm /tmp/maven.tar.gz \
+    && mkdir -p /home/node/.m2 \
+    && chmod 777 /home/node/.m2 \
     && rm -rf /var/lib/apt/lists/*
 
 USER node

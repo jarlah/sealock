@@ -1,7 +1,7 @@
-FROM python:3.12-slim
+FROM docker.io/library/python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Match other agents: uid 1000 user at /home/node so --userns=keep-id works

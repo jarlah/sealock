@@ -1,7 +1,7 @@
-FROM node:22-slim
+FROM docker.io/library/node:22-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @google/gemini-cli

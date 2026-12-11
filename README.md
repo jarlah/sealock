@@ -1,144 +1,233 @@
-# agents in rootless docker
+# Sandboxed Coding Agents in Docker
 
-[![smoketest](https://github.com/jarlah/claude_scripts/actions/workflows/smoketest.yml/badge.svg?branch=main)](https://github.com/jarlah/claude_scripts/actions/workflows/smoketest.yml)
+[![smoketest](https://github.com/jarlah/agent_scripts/actions/workflows/smoketest.yml/badge.svg?branch=main)](https://github.com/jarlah/agent_scripts/actions/workflows/smoketest.yml)
 
-Run a coding agent ([Claude Code](https://github.com/anthropics/claude-code), [OpenAI Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli), or [Aider](https://github.com/Aider-AI/aider)) in a disposable Docker container, with a toolchain of your choice and your host login reused read-only when available.
+Run a coding agent ([Claude Code](https://github.com/anthropics/claude-code), [OpenAI Codex CLI](https://github.com/openai/codex), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Google Antigravity CLI](https://antigravity.google/product/antigravity-cli/), [OpenCode](https://opencode.ai), or [Aider](https://github.com/Aider-AI/aider)) in a disposable, network-restricted container with a language toolchain of your choice.
+
+Works with standard Docker Engine, rootless Docker, Docker Desktop, and rootless Podman (including when `docker` is aliased to Podman).
 
 ## Why
 
-- Isolate the agent from the host filesystem — only the target directory is mounted.
-- Pick a language toolchain per session (Elixir, Rust, …) without polluting the host.
-- Reuse your existing host login read-only when available, or spin up a throwaway container and log in fresh.
-- Opinionated defaults: agents run in their most permissive "yolo" mode, inside a rootless image, and as the host user so files the agent writes stay host-owned.
+- **Filesystem isolation** — only the target directory is mounted at `/app` (optionally read-only with `-r`), and the workspace is scanned for common secret files (`.env`, private keys, `*.tfvars`, `kubeconfig`, etc.) before mounting.
+- **Outbound network allowlisting by default** — the agent container runs on an isolated `--internal` network with no direct internet route or external DNS. All outbound traffic goes through a hardened sidecar allowlisting HTTP/HTTPS proxy permitting only the agent's API endpoints plus any hosts or presets you explicitly allow (`--allow maven`, `--allow hexpm`, `--allow repo.example.com`, etc.).
+- **Safe credential handling** — host login files are **never copied automatically**. By default (`--auth env`), only explicit API key environment variables are forwarded (passed by name so secrets never appear in `ps`). Host login reuse requires explicit opt-in (`--auth host`), copying only strictly allowlisted auth files into `0700`/`0600` throwaway copies deleted on exit.
+- **Hardened containers** — non-root user mapped to your host UID/GID, `--init`, `--cap-drop=ALL`, and `--security-opt=no-new-privileges:true`.
+- **Per-session toolchains** — layer Elixir, Java/Maven, Node 20, or Rust onto any agent without polluting the host.
 
 ## Requirements
 
-- Docker, or rootless Podman (either via a `docker` compatibility symlink or by setting `RUNTIME=podman`)
+- Docker (Docker Engine, rootless Docker, Docker Desktop) or rootless Podman (via a `docker` compatibility alias or `RUNTIME=podman`)
 - Bash
 
 ## Usage
 
+```sh
+./run_agent.sh [options]
 ```
-./run_agent.sh [-a agent] [-d directory] [-r] [-t toolchain] [-c command | -p prompt]
-```
+
+### Core options
 
 | Flag | Description | Default |
 | --- | --- | --- |
-| `-a` | Agent (see below) | `claude` |
-| `-d` | Directory the agent should work in | current directory |
-| `-r` | Mount the target directory read-only | off |
-| `-t` | Toolchain (see below) | `base` |
-| `-c` | Run a shell command in the container non-interactively (overrides the agent CMD) | — |
-| `-p` | Send a single prompt to the agent non-interactively, then exit | — |
+| `-a`, `--agent <name>` | Agent to run (see [Agents](#agents)) | `claude` |
+| `-d`, `--dir <path>` | Working directory mounted at `/app` | current directory |
+| `-r`, `--readonly` | Mount the working directory read-only | off |
+| `-t`, `--toolchain <name>` | Language toolchain (see [Toolchains](#toolchains)) | `base` |
+| `-c`, `--command <cmd>` | Run a shell command non-interactively (overrides agent CMD) | — |
+| `-p`, `--prompt <text>` | Send a single prompt to the agent non-interactively, then exit | — |
+| `--no-build` | Skip building images (use already-built local images) | off |
+| `-h`, `--help` | Show help and exit | — |
 
-`-c` and `-p` are mutually exclusive. Both drop the TTY so the script is usable from CI or other non-interactive contexts.
+`-c` and `-p` are mutually exclusive and drop the TTY so the script works in CI or scripts.
+
+### Outbound network limits
+
+| Flag | Description | Default |
+| --- | --- | --- |
+| `-n`, `--net <mode>` | Outbound policy: `restricted`, `none` (offline), or `unrestricted` | `restricted` |
+| `-o`, `--allow <item[,..]>` | Allow an outbound host, wildcard (`*.example.com`), `.domain`, `host:port`, IP, or preset name (repeatable and comma-separated) | agent API hosts only |
+| `--allow-file <path>` | Load additional hosts/presets from a file (one per line, `#` comments allowed; repeatable) | — |
+| `--allow-private` | Permit allowed hostnames to resolve to RFC1918/ULA private IPs (e.g. internal corporate Nexus/Artifactory mirrors) | off |
+| `--no-agent-hosts` | Do not automatically allow the selected agent's default API hosts | off |
+| `--log-egress` | Print the full allow/deny proxy log on exit | off |
+| `--list-presets` | Print all built-in presets and their expanded hostnames, then exit | — |
+
+### Credentials
+
+| Flag | Description | Default |
+| --- | --- | --- |
+| `--auth <mode>` | Credential mode: `env`, `none`, or `host` (see [Credential security](#credential-security)) | `env` (agent / `-p`), `none` (`-c`) |
+
+### Environment variables
 
 | Env | Description | Default |
 | --- | --- | --- |
 | `RUNTIME` | Container runtime binary (`docker` or `podman`) | `docker` |
+| `AGENT_NET` | Default `--net` mode | `restricted` |
+| `AGENT_ALLOW` | Comma-separated extra hosts/presets combined with `--allow` | — |
+| `AGENT_AUTH` | Default `--auth` mode | `env` (or `none` for `-c`) |
 
-`./run_claude.sh` is kept as a thin wrapper that forwards to `run_agent.sh -a claude`.
+`./run_claude.sh` is kept as a thin backwards-compatible wrapper forwarding to `run_agent.sh -a claude`.
 
-### Agents
+## Outbound Access Control
 
-| Agent | CLI package | CMD | Host config reused |
-| --- | --- | --- | --- |
-| `claude` | `@anthropic-ai/claude-code` | `claude --dangerously-skip-permissions` | `~/.claude/` + `~/.claude.json` |
-| `codex` | `@openai/codex` | `codex --dangerously-bypass-approvals-and-sandbox` | `~/.codex/`, `$OPENAI_API_KEY` |
-| `gemini` | `@google/gemini-cli` | `gemini --yolo` | `~/.gemini/`, `$GEMINI_API_KEY`, `$GOOGLE_API_KEY` |
-| `aider` | `aider-chat` (pip) | `aider --yes-always` | `~/.aider.conf.yml`, `$OPENAI_API_KEY` / `$ANTHROPIC_API_KEY` / … |
+In the default `restricted` mode:
 
-Each agent is a pair of files:
+1. A per-session `--internal` bridge network is created and attached to the agent container. Because `--internal` networks have no external route and no external DNS, raw sockets, `curl --noproxy '*'`, and direct DNS lookups cannot escape the container.
+2. A hardened sidecar proxy (`agent-runner-egress-proxy`, read-only rootfs, non-root, `--cap-drop=ALL`, 128 MB memory cap) runs on both the internal network and a per-session external bridge network.
+3. The agent container receives `HTTP_PROXY` / `HTTPS_PROXY` (plus `NODE_USE_ENV_PROXY=1`, `GRADLE_OPTS`, `MAVEN_OPTS`, and a portable `MAVEN_ARGS=-gs /tmp/egress-maven-settings.xml` so `mvn` and `./mvnw` work out of the box regardless of Maven's install location).
+4. The proxy enforces:
+   - **Exact, wildcard, and port rules** — rules without `:port` allow only TCP `80` and `443`; explicit `host:port` rules allow only that port. `*.example.com` matches subdomains only; `.example.com` matches both apex and subdomains.
+   - **SSRF & DNS-rebinding defense** — resolves DNS first, validates every returned IP (including unwrapping IPv4-mapped IPv6 addresses like `::ffff:169.254.169.254`), blocks loopback/link-local/cloud metadata IPs unconditionally (unless literally allowlisted by IP), blocks private RFC1918/CGNAT/ULA IPs unless `--allow-private` is passed, and connects directly to the verified IP.
+   - **Corporate upstream proxy support** — if the host sets `HTTP_PROXY` or `HTTPS_PROXY`, the egress proxy chains allowed requests through it.
+   - **Actionable feedback** — if any outbound request is blocked during a session, a concise summary of blocked hosts is printed on exit so you know exactly what to add with `--allow`.
 
-- `dockerfiles/agents/<name>.Dockerfile` — builds a uid-1000 `node` user at `/home/node`, installs the CLI, sets `CMD`.
-- `agents/<name>.sh` — shell plugin that defines `agent_prepare_mounts` / `agent_cleanup` (populating `AGENT_DOCKER_ARGS` with mounts and `-e` env vars), and optionally `agent_prompt_argv "$prompt"` (populating `AGENT_PROMPT_ARGV` with the argv to invoke the agent's non-interactive prompt mode for `-p`).
+### Built-in presets
 
-### Login handling
+Presets live in [egress/presets.conf](egress/presets.conf). Run `./run_agent.sh --list-presets` to inspect them:
 
-Each agent's plugin decides what counts as "login":
+| Preset | Expanded hosts |
+| --- | --- |
+| `maven` | `repo1.maven.org`, `repo.maven.apache.org` |
+| `gradle` | `@maven` + `services.gradle.org`, `downloads.gradle.org`, `downloads.gradle-dn.com`, `plugins.gradle.org`, `plugins-artifacts.gradle.org` |
+| `hexpm` (`hex`) | `hex.pm`, `repo.hex.pm`, `builds.hex.pm`, `hexdocs.pm` |
+| `npm` | `registry.npmjs.org`, `registry.yarnpkg.com` |
+| `cargo` (`crates`) | `crates.io`, `index.crates.io`, `static.crates.io` |
+| `rustup` | `sh.rustup.rs`, `static.rust-lang.org` |
+| `pypi` | `pypi.org`, `files.pythonhosted.org` |
+| `go` (`golang`) | `proxy.golang.org`, `sum.golang.org`, `index.golang.org` |
+| `github` | `github.com`, `api.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`, `codeload.github.com`, `release-assets.githubusercontent.com` |
+| `nuget` | `api.nuget.org`, `globalcdn.nuget.org` |
+| `rubygems` | `rubygems.org`, `index.rubygems.org` |
+| `apt` | `deb.debian.org`, `security.debian.org` |
 
-- **Claude** — a throwaway `~/.claude` is assembled in a temp dir and mounted writable at `/home/node/.claude`. Only `.credentials.json`, `settings.json`, and `plugins/` are copied in; session-scratch subdirectories (`sessions`, `todos`, …) are created empty. `~/.claude.json` is copied to a temp file and mounted writable at `/home/node/.claude.json`. Both temp paths are removed on exit.
-- **Codex** — `~/.codex/` is copied to a temp dir and mounted writable at `/home/node/.codex`. `$OPENAI_API_KEY` is forwarded if set.
-- **Gemini** — `~/.gemini/` is copied to a temp dir and mounted writable at `/home/node/.gemini`. `$GEMINI_API_KEY` / `$GOOGLE_API_KEY` are forwarded if set.
-- **Aider** — `~/.aider.conf.yml` is mounted read-only if present. Provider API keys (`$OPENAI_API_KEY`, `$ANTHROPIC_API_KEY`, `$DEEPSEEK_API_KEY`, `$OPENROUTER_API_KEY`, `$GEMINI_API_KEY`, `$GROQ_API_KEY`, `$MISTRAL_API_KEY`, `$COHERE_API_KEY`) are forwarded if set.
+## Credential Security
 
-If nothing is found on the host the container is fully throwaway — log in or export keys inside it, and state vanishes on exit.
+Automatically copying long-lived host OAuth tokens or entire config directories (such as `~/.gemini/`, which can contain unrelated tool data and conversation histories) into an autonomous `--yolo` container exposes them to prompt injection or malicious build scripts.
 
-### Examples
+Three explicit modes are provided via `--auth`:
+
+- **`env` (default for interactive and `-p` modes)** — forwards only explicit API key environment variables by name (`-e VAR`, never `-e VAR=VALUE` so values never appear in `ps`). No host files are copied. If no env key is set, the container starts cleanly as a throwaway session where you can log in interactively.
+- **`none` (default for `-c` shell command mode)** — forwards nothing; completely throwaway.
+- **`host` (explicit opt-in)** — forwards env vars **and** copies strictly allowlisted auth/config files into `0700`/`0600` temporary copies that are deleted on exit (even on `SIGINT`/`SIGTERM`). Session histories, logs, databases, and sibling tool directories (like `~/.gemini/antigravity-cli/brain/`) are never copied.
+
+## Agents
+
+| Agent | CLI | Autonomous CMD | `--auth env` vars | `--auth host` minimal files |
+| --- | --- | --- | --- | --- |
+| `claude` | `@anthropic-ai/claude-code` | `claude --dangerously-skip-permissions` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` | `~/.claude/{.credentials.json,settings.json,plugins/}`, `~/.claude.json` |
+| `codex` | `@openai/codex` | `codex --dangerously-bypass-approvals-and-sandbox` | `OPENAI_API_KEY` | `~/.codex/{auth.json,config.toml}` |
+| `gemini` | `@google/gemini-cli` | `gemini --yolo` | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_CLOUD_*` | `~/.gemini/{oauth_creds.json,google_accounts.json,settings.json,mcp-oauth-tokens.json}` |
+| `antigravity` | `agy` (official installer) | `agy --dangerously-skip-permissions` | `GEMINI_API_KEY` (auto-sets `modelProvider=gemini`), `AGY_ADC_AUTH`, `GOOGLE_CLOUD_*` | `~/.gemini/antigravity-cli/settings.json`, GCP ADC JSON (`:ro`). *(OS keyring tokens are not copied; use interactive `agy` login, `GEMINI_API_KEY`, or ADC.)* |
+| `opencode` | `opencode-ai` | `opencode --auto` (`OPENCODE_PERMISSION='{"*":"allow"}'`) | `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY` | `~/.config/opencode/{opencode.json,tui.json}`, `~/.local/share/opencode/auth.json` |
+| `aider` | `aider-chat` (pip) | `aider --yes-always` | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `COHERE_API_KEY` | `~/.aider.conf.yml` (`:ro`) |
+
+For multi-provider agents (`aider` and `opencode`), when specific provider API keys are forwarded in `--auth env` mode, the default outbound allowlist is automatically narrowed to only those active providers.
+
+## Examples
 
 ```sh
-# Claude Code in the current directory (base image)
+# Claude Code in the current directory (restricted to Anthropic API only, env auth)
 ./run_agent.sh
 
-# Codex CLI in ~/projects/myapp with the Rust toolchain
-./run_agent.sh -a codex -d ~/projects/myapp -t rust
+# Java project with Maven Central access allowed
+./run_agent.sh -a claude -t java --allow maven
 
-# Aider read-only, against the current directory
-./run_agent.sh -a aider -r
+# Elixir project with Hex.pm + GitHub access allowed
+./run_agent.sh -a antigravity -t elixir --allow hexpm,github
 
-# Non-interactive: run a shell command in the container (smoketest the CLI)
-./run_agent.sh -a gemini -c 'gemini --version'
+# Allow a custom internal corporate Nexus mirror (resolving to a private RFC1918 IP)
+./run_agent.sh -a claude -t java --allow nexus.corp.internal:8443 --allow-private
 
-# Non-interactive: send a one-shot prompt to the agent
-./run_agent.sh -a claude -p 'summarize README.md'
+# Load allowed hosts from a project file and inspect full proxy logs on exit
+./run_agent.sh -a codex -t rust --allow-file .agent-allowlist --log-egress
 
-# Use rootless Podman instead of Docker
-RUNTIME=podman ./run_agent.sh -t rust
+# Explicitly opt in to reusing host login files (minimal allowlisted files only)
+./run_agent.sh -a claude --auth host
 
-# Back-compat wrapper
-./run_claude.sh -t node
+# OpenCode read-only with a one-shot prompt
+./run_agent.sh -a opencode -r -p 'summarize README.md'
+
+# Fully offline command execution (zero network)
+./run_agent.sh -a antigravity -t rust --net none -c 'cargo --version'
+
+# Disable outbound limits (unrestricted network)
+./run_agent.sh -a gemini --net unrestricted
+
+# Use Podman explicitly
+RUNTIME=podman ./run_agent.sh -t rust --allow cargo
 ```
 
 ## Toolchains
 
-Each toolchain is a Dockerfile in `dockerfiles/toolchains/` that builds on top of the selected agent base via `--build-arg BASE_IMAGE=agent-runner-<agent>`. The agent base is built automatically on every run; toolchain images are built on demand.
+Each toolchain is a Dockerfile in `dockerfiles/toolchains/` built on top of the selected agent base via `--build-arg BASE_IMAGE=agent-runner-<agent>`.
 
 | Toolchain | Adds |
 | --- | --- |
 | `base` | just the agent base (no extra toolchain) |
-| `elixir` | Erlang/OTP, Elixir, hex, rebar |
+| `elixir` | Erlang/OTP 28, Elixir 1.19, hex, rebar3 (writable `MIX_HOME` / `HEX_HOME` for any UID) |
 | `rust` | Rust (stable, minimal) + common native build deps (OpenSSL, ALSA, udev, Wayland, X11) |
-| `java` | Eclipse Temurin JDK 24 + Maven 3.9.9 |
+| `java` | Eclipse Temurin JDK 24 + Maven 3.9.11 |
 | `node` | Node 20 (prepended to `PATH`, overrides the base Node 22) |
 
 ### Adding a toolchain
 
-Drop `<name>.Dockerfile` into `dockerfiles/toolchains/`, starting with:
+Drop `<name>.Dockerfile` into `dockerfiles/toolchains/` starting with:
 
 ```dockerfile
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 ```
 
-and run with `-t <name>`. It will show up in `-h` automatically. Any toolchain must keep the `node` uid-1000 user intact so bind mounts stay host-owned.
+Keep the uid-1000 `node` user at `/home/node` intact so bind mounts stay host-owned. It appears in `-h` automatically.
 
 ### Adding an agent
 
-1. Add `dockerfiles/agents/<name>.Dockerfile`. It must create a uid-1000 `node` user at `/home/node`, install the CLI, and set `CMD` to the agent's "run autonomously" entrypoint. `aider.Dockerfile` is the template for non-Node bases.
-2. Add `agents/<name>.sh`. It must set `AGENT_CONTAINER_HOME` and define `agent_prepare_mounts` (appending to `AGENT_DOCKER_ARGS`) and `agent_cleanup`. Define `agent_prompt_argv "$1"` (filling `AGENT_PROMPT_ARGV`) to enable `-p` prompt mode.
+1. Add `dockerfiles/agents/<name>.Dockerfile` creating a uid-1000 `node` user at `/home/node`, installing the CLI, and setting `CMD` to the agent's autonomous entrypoint.
+2. Add `agents/<name>.sh` setting `AGENT_CONTAINER_HOME` and `AGENT_DEFAULT_HOSTS=(...)`, defining `agent_prepare_mounts` (honoring `AGENT_AUTH_MODE`: `none` / `env` / `host` and appending to `AGENT_DOCKER_ARGS`), `agent_cleanup`, and optionally `agent_prompt_argv "$1"`.
 
-Both files are discovered by name, so the new agent shows up in `-h` and is usable as `-a <name>`.
+## Testing
+
+```sh
+# CLI, presets, sensitive-file scanner, and plugin auth-isolation unit tests
+./tests/test_cli.sh
+
+# Egress proxy unit and live HTTP/CONNECT/SSRF/upstream integration tests
+node --test tests/test_egress_proxy.mjs
+```
 
 ## Layout
 
 ```
-run_agent.sh                  # entrypoint
-run_claude.sh                 # back-compat wrapper: exec run_agent.sh -a claude
-check_sensitive.sh
+run_agent.sh                      # main entrypoint
+run_claude.sh                     # back-compat wrapper: exec run_agent.sh -a claude
+check_sensitive.sh                # pre-mount workspace secret scanner
+egress/
+  egress.sh                       # preset expansion, sidecar proxy & internal network lifecycle
+  presets.conf                    # built-in named outbound host presets
+  proxy.mjs                       # zero-dependency allowlisting HTTP/HTTPS CONNECT proxy
 agents/
-  claude.sh                   # credential + mount logic per agent
+  aider.sh                        # agent plugins (auth modes, default hosts, prompt argv)
+  antigravity.sh
+  claude.sh
   codex.sh
   gemini.sh
-  aider.sh
+  opencode.sh
 dockerfiles/
+  proxy.Dockerfile                # hardened sidecar egress proxy image
   agents/
-    claude.Dockerfile         # agent base images
+    aider.Dockerfile
+    antigravity.Dockerfile
+    claude.Dockerfile
     codex.Dockerfile
     gemini.Dockerfile
-    aider.Dockerfile
+    opencode.Dockerfile
   toolchains/
-    elixir.Dockerfile         # language layers; FROM ${BASE_IMAGE}
+    elixir.Dockerfile
     java.Dockerfile
     node.Dockerfile
     rust.Dockerfile
+tests/
+  test_cli.sh
+  test_egress_proxy.mjs
 ```

@@ -7,6 +7,89 @@ on:
   workflow_dispatch:
 
 jobs:
+  unit-tests:
+    name: lint & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: ShellCheck
+        run: |
+          shellcheck -x -P SCRIPTDIR run_agent.sh run_claude.sh check_sensitive.sh tests/test_cli.sh
+          shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh
+
+      - name: CLI & plugin unit tests
+        run: ./tests/test_cli.sh
+
+      - name: Egress proxy unit & integration tests
+        run: node --test tests/test_egress_proxy.mjs
+
+  egress:
+    name: egress / ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    env:
+      RUNTIME: ${{ matrix.runtime }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Verify outbound allowlist and internal network isolation
+        run: |
+          ./run_agent.sh \
+            -a antigravity \
+            -d "$(mktemp -d)" \
+            --allow maven \
+            --no-agent-hosts \
+            --log-egress \
+            -c '
+              set -e
+              curl -fsSI https://repo1.maven.org/maven2/ >/dev/null
+              if curl -fsSI --max-time 5 https://example.com/; then
+                echo "ERROR: disallowed host example.com succeeded" >&2
+                exit 1
+              fi
+              if curl --noproxy "*" -fsSI --max-time 5 https://repo1.maven.org/maven2/; then
+                echo "ERROR: direct bypass succeeded" >&2
+                exit 1
+              fi
+            '
+
+      - name: Verify --net none blocks all outbound traffic
+        run: |
+          ./run_agent.sh \
+            -a antigravity \
+            -d "$(mktemp -d)" \
+            --net none \
+            -c '
+              if curl -fsSI --max-time 5 https://repo1.maven.org/maven2/; then
+                echo "ERROR: outbound succeeded in --net none mode" >&2
+                exit 1
+              fi
+            '
+
+      - name: Verify Maven through egress proxy (--allow maven)
+        run: |
+          ./run_agent.sh \
+            -a antigravity \
+            -t java \
+            -d "$(mktemp -d)" \
+            --allow maven \
+            --no-agent-hosts \
+            -c 'mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dartifact=org.slf4j:slf4j-api:2.0.16:pom'
+
+      - name: Verify Hex.pm through egress proxy (--allow hexpm)
+        run: |
+          ./run_agent.sh \
+            -a antigravity \
+            -t elixir \
+            -d "$(mktemp -d)" \
+            --allow hexpm \
+            --no-agent-hosts \
+            -c 'mix hex.info jason'
+
   build:
     name: ${{ matrix.runtime }} / ${{ matrix.agent }} / ${{ matrix.toolchain }}
     runs-on: ubuntu-latest
@@ -14,7 +97,7 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [docker, podman]
-        agent: [claude, codex, gemini, aider]
+        agent: [claude, codex, gemini, aider, antigravity, opencode]
         toolchain: [base, elixir, java, node, rust]
     env:
       RUNTIME: ${{ matrix.runtime }}
@@ -24,15 +107,18 @@ jobs:
       - name: Smoke-test agent CLI
         run: |
           case "${{ matrix.agent }}" in
-            claude) cli="claude --version" ;;
-            codex)  cli="codex --version" ;;
-            gemini) cli="gemini --version" ;;
-            aider)  cli="aider --version" ;;
+            claude)      cli="claude --version" ;;
+            codex)       cli="codex --version" ;;
+            gemini)      cli="gemini --version" ;;
+            aider)       cli="aider --version" ;;
+            antigravity) cli="agy --version" ;;
+            opencode)    cli="opencode --version" ;;
           esac
           ./run_agent.sh \
             -a "${{ matrix.agent }}" \
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \
+            --net none \
             -c "$cli"
 
       - name: Smoke-test toolchain
@@ -48,4 +134,5 @@ jobs:
             -a "${{ matrix.agent }}" \
             -t "${{ matrix.toolchain }}" \
             -d "$(mktemp -d)" \
+            --net none \
             -c "$cli"

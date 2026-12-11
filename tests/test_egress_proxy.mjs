@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import test from 'node:test';
+
+import {
+  canonicalizeIp,
+  classifyIp,
+  createEgressProxy,
+  matchAllowlist,
+  normalizeHost,
+  parseAllowlist,
+  parseConnectAuthority,
+  parseRule,
+} from '../egress/proxy.mjs';
+
+test('normalizeHost lowercases, trims, unbrackets IPv6, and strips trailing dots', () => {
+  assert.equal(normalizeHost('  API.Anthropic.COM.  '), 'api.anthropic.com');
+  assert.equal(normalizeHost('repo1.maven.org...'), 'repo1.maven.org');
+  assert.equal(normalizeHost('[::1]'), '::1');
+});
+
+test('parseRule and matchAllowlist handle exact, wildcard, domain, port, and IP rules', () => {
+  const rules = parseAllowlist([
+    'api.anthropic.com',
+    '*.maven.org',
+    '.hex.pm',
+    'nexus.internal.example:8443',
+    '10.20.30.40:8081',
+    '[2001:db8::1]:443',
+  ].join(','));
+
+  // Exact host: default ports 80 and 443 only
+  assert.ok(matchAllowlist(rules, 'API.Anthropic.COM.', 443));
+  assert.ok(matchAllowlist(rules, 'api.anthropic.com', 80));
+  assert.equal(matchAllowlist(rules, 'api.anthropic.com', 22), null);
+  assert.equal(matchAllowlist(rules, 'api.anthropic.com', 8443), null);
+  assert.equal(matchAllowlist(rules, 'sub.api.anthropic.com', 443), null);
+
+  // Wildcard *.maven.org: subdomains only, never apex or suffix spoof
+  assert.ok(matchAllowlist(rules, 'repo1.maven.org', 443));
+  assert.ok(matchAllowlist(rules, 'a.b.maven.org', 443));
+  assert.equal(matchAllowlist(rules, 'maven.org', 443), null);
+  assert.equal(matchAllowlist(rules, 'evilmaven.org', 443), null);
+
+  // Leading-dot .hex.pm: apex + subdomains, never suffix spoof
+  assert.ok(matchAllowlist(rules, 'hex.pm', 443));
+  assert.ok(matchAllowlist(rules, 'repo.hex.pm', 443));
+  assert.equal(matchAllowlist(rules, 'evilhex.pm', 443), null);
+
+  // Explicit port rule: only that port
+  assert.ok(matchAllowlist(rules, 'nexus.internal.example', 8443));
+  assert.equal(matchAllowlist(rules, 'nexus.internal.example', 443), null);
+
+  // Explicit IP rules (including IPv4-mapped IPv6 matching canonical IPv4)
+  assert.ok(matchAllowlist(rules, '10.20.30.40', 8081));
+  assert.ok(matchAllowlist(rules, '::ffff:10.20.30.40', 8081));
+  assert.equal(matchAllowlist(rules, '10.20.30.40', 443), null);
+  assert.ok(matchAllowlist(rules, '2001:db8::1', 443));
+  assert.ok(matchAllowlist(rules, '2001:0db8:0000:0000:0000:0000:0000:0001', 443));
+});
+
+test('parseRule rejects overly broad or malformed rules', () => {
+  for (const bad of [
+    '*',
+    '*.',
+    '.',
+    'https://repo1.maven.org',
+    'repo1.maven.org/maven2',
+    'user@repo1.maven.org',
+    'repo*.maven.org',
+    'repo1.maven.org:0',
+    'repo1.maven.org:70000',
+    'repo1.maven.org:abc',
+    '[::1',
+    'bad host.com',
+  ]) {
+    assert.throws(() => parseRule(bad), `expected parseRule(${JSON.stringify(bad)}) to throw`);
+  }
+});
+
+test('parseConnectAuthority parses valid targets and rejects smuggling attempts', () => {
+  assert.deepEqual(parseConnectAuthority('Repo1.Maven.Org.:443'), { host: 'repo1.maven.org', port: 443 });
+  assert.deepEqual(parseConnectAuthority('[2001:db8::1]:443'), { host: '2001:db8::1', port: 443 });
+  for (const bad of [
+    '',
+    'repo1.maven.org',
+    'allowed.com@evil.com:443',
+    'allowed.com/path:443',
+    'allowed.com:0',
+    'allowed.com:99999',
+    'allowed.com:abc',
+    '[::1]',
+  ]) {
+    assert.equal(parseConnectAuthority(bad), null, `expected null for ${bad}`);
+  }
+});
+
+test('classifyIp and canonicalizeIp block loopback, metadata, link-local, and IPv4-mapped IPv6 bypasses', () => {
+  assert.equal(classifyIp('1.1.1.1'), 'public');
+  assert.equal(classifyIp('172.15.255.255'), 'public');
+  assert.equal(classifyIp('172.32.0.1'), 'public');
+  assert.equal(classifyIp('2606:4700::1111'), 'public');
+
+  for (const blocked of [
+    '0.0.0.0',
+    '127.0.0.1',
+    '127.255.255.254',
+    '169.254.169.254',
+    '224.0.0.1',
+    '255.255.255.255',
+    '::',
+    '::1',
+    'fe80::1',
+    'ff02::1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+    '::ffff:169.254.169.254',
+    '::ffff:a9fe:a9fe',
+  ]) {
+    assert.equal(classifyIp(blocked), 'always_blocked', `expected always_blocked for ${blocked}`);
+  }
+
+  for (const priv of [
+    '10.0.0.1',
+    '172.16.0.1',
+    '172.31.255.254',
+    '192.168.1.10',
+    '100.64.0.1',
+    'fc00::1',
+    'fd12:3456::1',
+    '::ffff:10.0.0.5',
+    '::ffff:192.168.1.1',
+  ]) {
+    assert.equal(classifyIp(priv), 'private', `expected private for ${priv}`);
+  }
+
+  assert.equal(canonicalizeIp('::ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(canonicalizeIp('::ffff:7f00:1'), '127.0.0.1');
+});
+
+function listenServer(server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve(server.address().port);
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
+}
+
+function httpViaProxy(proxyPort, targetUrl, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: proxyPort,
+      method: 'GET',
+      path: targetUrl,
+      headers: extraHeaders,
+    });
+    req.on('response', (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ statusCode: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function connectViaProxy(proxyPort, authority) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: proxyPort,
+      method: 'CONNECT',
+      path: authority,
+      headers: { Host: authority },
+    });
+    req.on('connect', (res, socket, head) => {
+      resolve({ statusCode: res.statusCode, socket, head });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('live proxy enforces allowlist, Host header normalization, CONNECT tunneling, and SSRF protection', async () => {
+  // Local HTTP target echoing received Host header and path
+  const httpTarget = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ host: req.headers.host, url: req.url }));
+  });
+  const targetPort = await listenServer(httpTarget);
+
+  // Local TCP echo target for CONNECT tunnel verification
+  const tcpTarget = net.createServer((sock) => {
+    sock.on('data', (chunk) => sock.write(Buffer.concat([Buffer.from('ECHO:'), chunk])));
+  });
+  const tcpPort = await listenServer(tcpTarget);
+
+  const logs = [];
+  const rules = parseAllowlist([
+    `127.0.0.1:${targetPort}`,
+    `127.0.0.1:${tcpPort}`,
+    `ssrf-loopback.example:${targetPort}`,
+    `ssrf-imds.example:${targetPort}`,
+    `ssrf-private.example:${targetPort}`,
+  ].join(','));
+
+  const proxy = createEgressProxy({
+    rules,
+    allowPrivate: false,
+    logAllowed: true,
+    logger: (line) => logs.push(line),
+    lookupFn: async (host) => {
+      if (host === 'ssrf-loopback.example') return [{ address: '127.0.0.1', family: 4 }];
+      if (host === 'ssrf-imds.example') return [{ address: '::ffff:169.254.169.254', family: 6 }];
+      if (host === 'ssrf-private.example') return [{ address: '10.10.10.10', family: 4 }];
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+    },
+  });
+  const proxyPort = await listenServer(proxy);
+
+  try {
+    // 1. /healthz works
+    const health = await httpViaProxy(proxyPort, '/healthz');
+    assert.equal(health.statusCode, 200);
+    assert.equal(health.body.trim(), 'ok');
+
+    // 2. Allowed HTTP target succeeds & Host header smuggling is overwritten
+    const ok = await httpViaProxy(proxyPort, `http://127.0.0.1:${targetPort}/hello?x=1`, {
+      Host: 'evil.example.com',
+    });
+    assert.equal(ok.statusCode, 200);
+    const parsed = JSON.parse(ok.body);
+    assert.equal(parsed.host, `127.0.0.1:${targetPort}`);
+    assert.equal(parsed.url, '/hello?x=1');
+
+    // 3. Disallowed host is blocked with 403 and logged
+    const denied = await httpViaProxy(proxyPort, 'http://blocked.example.com/secret');
+    assert.equal(denied.statusCode, 403);
+    assert.ok(logs.some((l) => l.includes('EGRESS_BLOCKED GET blocked.example.com:80 reason=not_in_allowlist')));
+
+    // 4. Disallowed port on allowed IP is blocked
+    const deniedPort = await httpViaProxy(proxyPort, 'http://127.0.0.1:9999/');
+    assert.equal(deniedPort.statusCode, 403);
+
+    // 5. SSRF protection blocks loopback, IPv4-mapped metadata, and private IPs
+    const ssrfLoop = await httpViaProxy(proxyPort, `http://ssrf-loopback.example:${targetPort}/`);
+    assert.equal(ssrfLoop.statusCode, 403);
+    assert.ok(logs.some((l) => l.includes('ssrf-loopback.example') && l.includes('reason=blocked_ip')));
+
+    const ssrfImds = await httpViaProxy(proxyPort, `http://ssrf-imds.example:${targetPort}/latest/meta-data/`);
+    assert.equal(ssrfImds.statusCode, 403);
+    assert.ok(logs.some((l) => l.includes('ssrf-imds.example') && l.includes('reason=blocked_ip')));
+
+    const ssrfPriv = await httpViaProxy(proxyPort, `http://ssrf-private.example:${targetPort}/`);
+    assert.equal(ssrfPriv.statusCode, 403);
+    assert.ok(logs.some((l) => l.includes('ssrf-private.example') && l.includes('reason=private_ip')));
+
+    // 6. Allowed CONNECT tunnel relays TCP bytes cleanly
+    const conn = await connectViaProxy(proxyPort, `127.0.0.1:${tcpPort}`);
+    assert.equal(conn.statusCode, 200);
+    const echoed = await new Promise((resolve, reject) => {
+      conn.socket.once('data', (d) => resolve(d.toString('utf8')));
+      conn.socket.once('error', reject);
+      conn.socket.write('ping');
+    });
+    conn.socket.destroy();
+    assert.equal(echoed, 'ECHO:ping');
+
+    // 7. Disallowed CONNECT target is rejected with 403
+    const badConn = await connectViaProxy(proxyPort, 'evil.example.com:443');
+    assert.equal(badConn.statusCode, 403);
+    badConn.socket.destroy();
+  } finally {
+    await closeServer(proxy);
+    await closeServer(httpTarget);
+    await closeServer(tcpTarget);
+  }
+});
+
+test('live proxy chains HTTP and CONNECT through upstream proxy when configured', async () => {
+  const upstreamSeen = [];
+  const upstream = http.createServer((req, res) => {
+    upstreamSeen.push(`HTTP ${req.url}`);
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(`upstream-http:${req.url}`);
+  });
+  upstream.on('connect', (req, clientSocket) => {
+    upstreamSeen.push(`CONNECT ${req.url}`);
+    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    clientSocket.on('data', (d) => clientSocket.write(Buffer.concat([Buffer.from('UP:'), d])));
+    clientSocket.on('end', () => clientSocket.end());
+  });
+  const upstreamPort = await listenServer(upstream);
+
+  const proxy = createEgressProxy({
+    rules: parseAllowlist('repo1.maven.org'),
+    upstreamHttpProxy: `http://127.0.0.1:${upstreamPort}`,
+    upstreamHttpsProxy: `http://127.0.0.1:${upstreamPort}`,
+    logger: () => {},
+  });
+  const proxyPort = await listenServer(proxy);
+
+  try {
+    // Disallowed host never reaches upstream proxy
+    const blocked = await httpViaProxy(proxyPort, 'http://evil.example.com/');
+    assert.equal(blocked.statusCode, 403);
+    assert.equal(upstreamSeen.length, 0);
+
+    // Allowed HTTP request chains to upstream proxy
+    const okHttp = await httpViaProxy(proxyPort, 'http://repo1.maven.org/maven2/');
+    assert.equal(okHttp.statusCode, 200);
+    assert.equal(okHttp.body, 'upstream-http:http://repo1.maven.org/maven2/');
+
+    // Allowed CONNECT chains to upstream proxy
+    const okConn = await connectViaProxy(proxyPort, 'repo1.maven.org:443');
+    assert.equal(okConn.statusCode, 200);
+    const reply = await new Promise((resolve, reject) => {
+      okConn.socket.once('data', (d) => resolve(d.toString('utf8')));
+      okConn.socket.once('error', reject);
+      okConn.socket.write('hello');
+    });
+    okConn.socket.destroy();
+    assert.equal(reply, 'UP:hello');
+
+    assert.deepEqual(upstreamSeen, [
+      'HTTP http://repo1.maven.org/maven2/',
+      'CONNECT repo1.maven.org:443',
+    ]);
+  } finally {
+    await closeServer(proxy);
+    await closeServer(upstream);
+  }
+});

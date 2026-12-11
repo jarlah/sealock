@@ -1,22 +1,24 @@
 #!/bin/bash
 
 # Scans a directory for obviously sensitive files and prompts the user
-# to confirm before the directory is mounted into the Claude container.
+# to confirm before the directory is mounted into the agent container.
 #
-# Usage: check_sensitive_files <dir>
+# Usage: check_sensitive_files <dir> [agent_name]
 # Returns 0 if safe to proceed (clean, or user confirmed), non-zero otherwise.
 
 check_sensitive_files() {
     local dir="$1"
+    local agent_name="${2:-the agent}"
 
     if [ -z "$dir" ] || [ ! -d "$dir" ]; then
-        echo "check_sensitive_files: ugyldig katalog: ${dir:-<tom>}" >&2
+        echo "check_sensitive_files: invalid directory: ${dir:-<empty>}" >&2
         return 2
     fi
 
     # Directory names to skip entirely while scanning.
     local prune_dirs=(
         .git node_modules vendor target build dist
+        _build deps .gradle .cargo
         .venv venv .tox .next .cache __pycache__
     )
 
@@ -25,17 +27,24 @@ check_sensitive_files() {
         ".env" ".env.*"
         ".netrc" ".pgpass" ".git-credentials"
         ".npmrc" ".pypirc"
+        ".htpasswd" "htpasswd"
         "id_rsa" "id_dsa" "id_ecdsa" "id_ed25519"
-        "*.pem" "*.key" "*.p12" "*.pfx" "*.keystore" "*.jks"
+        "*.pem" "*.key" "*.p12" "*.pfx" "*.ppk" "*.keystore" "*.jks"
+        "master.key"
         "credentials" "credentials.json"
+        "application_default_credentials.json"
         "secrets.yml" "secrets.yaml" "secrets.json"
         "service-account*.json" "*-key.json"
+        "settings-security.xml"
+        "kubeconfig" "*.kubeconfig"
+        "terraform.tfvars" "*.tfvars" "*.tfstate" "*.tfstate.backup"
     )
 
     # Filenames that match a sensitive pattern but are safe to ignore.
     local allowlist_names=(
         ".env.example" ".env.sample" ".env.template"
         ".env.dist" ".env.defaults"
+        "terraform.tfvars.example"
     )
 
     local find_args=(
@@ -45,6 +54,7 @@ check_sensitive_files() {
 
     # Prune common vendor/build directories.
     local first=1
+    local d pat
     find_args+=( \( )
     for d in "${prune_dirs[@]}"; do
         if [ $first -eq 1 ]; then
@@ -67,19 +77,22 @@ check_sensitive_files() {
             find_args+=( -o -name "$pat" )
         fi
     done
-    find_args+=( \) -print )
+    find_args+=( \) -print0 )
 
     local matches=()
-    while IFS= read -r path; do
-        local base="${path##*/}"
-        local skip=0
+    local path base skip allow
+    while IFS= read -r -d '' path; do
+        base="${path##*/}"
+        skip=0
         for allow in "${allowlist_names[@]}"; do
             if [ "$base" = "$allow" ]; then
                 skip=1
                 break
             fi
         done
-        [ $skip -eq 0 ] && matches+=("$path")
+        if [ $skip -eq 0 ]; then
+            matches+=("$path")
+        fi
     done < <(find "${find_args[@]}" 2>/dev/null)
 
     if [ ${#matches[@]} -eq 0 ]; then
@@ -87,20 +100,20 @@ check_sensitive_files() {
     fi
 
     echo >&2
-    echo "Advarsel: fant filer som ser sensitive ut i $dir:" >&2
+    echo "Warning: found potentially sensitive file(s) in $dir:" >&2
     printf '  %s\n' "${matches[@]}" >&2
     echo >&2
-    echo "Disse filene blir eksponert for Claude inne i containeren." >&2
+    echo "These files will be exposed to $agent_name inside the container." >&2
 
-    if [ ! -t 0 ]; then
-        echo "Ingen TTY — avbryter for sikkerhets skyld. Bruk -r for read-only eller fjern filene." >&2
+    if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
+        echo "No TTY — aborting for safety. Remove or move sensitive files before mounting this directory." >&2
         return 1
     fi
 
     local reply
-    read -r -p "Fortsette likevel? [y/N] " reply </dev/tty
+    read -r -p "Continue anyway? [y/N] " reply </dev/tty
     case "$reply" in
         y|Y|yes|YES) return 0 ;;
-        *) echo "Avbrutt." >&2; return 1 ;;
+        *) echo "Aborted." >&2; return 1 ;;
     esac
 }

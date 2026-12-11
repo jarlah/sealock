@@ -1,6 +1,6 @@
 ARG BASE_IMAGE
 
-FROM node:20-slim AS node20-src
+FROM docker.io/library/node:20-slim AS node20-src
 
 FROM ${BASE_IMAGE}
 
