@@ -290,31 +290,28 @@
           </div>
         </div>
 
-        <div class="terminal" aria-label="Example Sealock terminal session">
+        <div class="terminal">
           <div class="terminal-bar">
             <div class="terminal-dots" aria-hidden="true">
               <i class="dot-red"></i>
               <i class="dot-amber"></i>
               <i class="dot-green"></i>
             </div>
-            <span>sealock &mdash; restricted egress</span>
-            <span>/app</span>
+            <span>sealock &mdash; startup</span>
+            <span>~/billing-api</span>
           </div>
-          <div class="terminal-body">
-            <div class="t-line"><span class="t-prompt">$</span> <span class="t-cmd">sealock -a claude -t java --herdr --allow maven</span></div>
-            <div class="t-line"><span class="t-dim">Scanning /home/dev/billing-api for sensitive files...</span> <span class="t-ok">clean</span></div>
-            <div class="t-line"><span class="t-ok">Outbound egress:</span> restricted (6 allowed host rules)</div>
-            <div class="t-line"><span class="t-sky">Starting claude (java, herdr)</span> <span class="t-dim">auth: env, net: restricted</span></div>
-            <div class="t-line"> </div>
-            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  api.anthropic.com:443</div>
-            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  repo1.maven.org:443</div>
-            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-block">BLOCK</span>  169.254.169.254:80 <span class="t-dim">(metadata-ip)</span></div>
-            <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-block">BLOCK</span>  exfil.evil.example:443 <span class="t-dim">(not-allowlisted)</span></div>
-            <div class="t-line"> </div>
-            <div class="t-line"><span class="t-warn">Egress proxy blocked 2 outbound request(s):</span></div>
-            <div class="t-line"><span class="t-dim">  169.254.169.254:80, exfil.evil.example:443</span></div>
-            <div class="t-line"><span class="t-dim">Tip: allow a host or preset with --allow &lt;host|preset&gt;.</span></div>
-          </div>
+          <video class="terminal-video" autoplay muted loop playsinline preload="metadata"
+                 width="544" height="374" poster="media/sealock-startup.png"
+                 aria-label="Terminal recording: Sealock starting a session. An ASCII sea lock closes its gates while images build and the egress proxy starts."
+                 aria-describedby="startup-transcript">
+            <source src="media/sealock-startup.mp4" type="video/mp4">
+            <source src="media/sealock-startup.webm" type="video/webm">
+          </video>
+          <pre id="startup-transcript" class="sr-only">$ sealock -a claude -t java --herdr --allow maven
+(An ASCII sea lock is drawn; its gates swing shut as each startup stage completes:
+Building sealock-herdr, Building sealock-claude, Building sealock-claude-java,
+Building sealock-egress-proxy, Starting egress proxy. The lock then reads "chamber sealed".)
+&gt;|&lt; sealock: claude (java, herdr) | net restricted (6 host rules) | auth env | /home/dev/billing-api</pre>
         </div>
       </div>
     </section>
@@ -395,6 +392,38 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="arch-demo">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="terminal-dots" aria-hidden="true">
+                <i class="dot-red"></i>
+                <i class="dot-amber"></i>
+                <i class="dot-green"></i>
+              </div>
+              <span>sealock &mdash; restricted egress</span>
+              <span>~/billing-api</span>
+            </div>
+            <video class="terminal-video" autoplay muted loop playsinline preload="metadata"
+                   width="760" height="400" poster="media/sealock-egress.png"
+                   aria-label="Terminal recording: inside Sealock, a request to an allowlisted Maven host succeeds while requests to example.com and the cloud metadata IP are blocked by the egress proxy."
+                   aria-describedby="egress-transcript">
+              <source src="media/sealock-egress.mp4" type="video/mp4">
+              <source src="media/sealock-egress.webm" type="video/webm">
+            </video>
+            <pre id="egress-transcript" class="sr-only">$ sealock -t java --allow maven -c 'curl -sSfo /dev/null https://repo1.maven.org/maven2/ &amp;&amp; echo maven ok; curl -sS https://example.com; curl -sS http://169.254.169.254/'
+&gt;|&lt; sealock: claude (java) | net restricted (6 host rules) | auth none | /home/dev/billing-api
+maven ok
+curl: (56) CONNECT tunnel failed, response 403
+403 Forbidden: outbound host not in allowlist: 169.254.169.254:80
+
+Egress proxy blocked 2 outbound request(s): 169.254.169.254:80 (reason=not_in_allowlist), example.com:443 (reason=not_in_allowlist)
+Tip: allow a host or preset with --allow &lt;host|preset&gt; (see --list-presets).</pre>
+          </div>
+          <p class="arch-demo-caption">
+            Real output: the allowlisted Maven host answers, while <code>example.com</code> and the cloud metadata IP are refused by the proxy and summarised on exit.
+          </p>
         </div>
       </div>
     </section>

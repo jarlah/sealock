@@ -30,7 +30,6 @@ herdr_parse_bool() {
 }
 
 herdr_build_image() {
-    echo "Building $HERDR_IMAGE..."
     "$RUNTIME" build -t "$HERDR_IMAGE" -f "$HERDR_DOCKERFILE" "$HERDR_DIR"
 }
 

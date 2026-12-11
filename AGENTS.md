@@ -23,6 +23,8 @@ egress/
   egress.sh                       # Preset expansion, allowlist validation, sidecar proxy & network lifecycle
   presets.conf                    # Named outbound host presets (supports @preset references)
   proxy.mjs                       # Zero-dependency Node.js ESM allowlisting HTTP/HTTPS CONNECT proxy
+splash/
+  splash.sh                       # Startup output capture + ASCII sea lock animation (--verbose opts out)
 herdr/
   herdr.sh                        # Herdr image build, TERM normalization, host config patching & cleanup
   config.toml                     # Container-safe default Herdr config
@@ -34,9 +36,12 @@ dockerfiles/
   agents/<name>.Dockerfile        # Agent base images (sealock-<agent>)
   toolchains/<name>.Dockerfile    # Toolchain layer images (sealock-<agent>-<toolchain>)
 tests/
-  test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh tests
+  test_cli.sh                     # Bash syntax, CLI validation, presets, scanner, auth isolation, Herdr, install.sh, splash tests
   test_egress_proxy.mjs           # Node test suite for egress/proxy.mjs (rules, SSRF, HTTP/CONNECT, upstream chaining)
 docs/                             # Static GitHub Pages landing page + mirrored docs/install.sh
+  media/                          # Terminal recordings (MP4/WebM + poster PNG) embedded in the landing page
+tools/
+  record-demo/                    # Re-records the docs/media/ terminal videos (record-demo.sh, simulated runtime; see its README)
 .github/workflows/smoketest.yml   # CI: ShellCheck, unit tests, live Docker+Podman egress & build matrix
 ```
 
@@ -82,11 +87,19 @@ Security rules for plugins:
 - Preinstalled in all agent images; enabled interactively with `--herdr` or `SEALOCK_HERDR=1` (automatically bypassed for `-c`/`-p` when set via env; rejected if `--herdr` is passed explicitly with `-c`/`-p`).
 - `herdr/herdr.sh` normalizes unknown `$TERM` values (e.g. `xterm-ghostty`) to `xterm-256color` and patches copied host `config.toml` (`--auth host`) with container-safe overrides (`onboarding = false`, `default_shell = "/bin/bash"`, `update.{version,manifest}_check = false`, `ui.sound.enabled = false`). Never copies `machines.toml` or sockets.
 
+### Startup Splash (`splash/`)
+
+- Between `splash_begin` and `splash_end`, `sealock` redirects its own stdout/stderr to a capture log (stdin to `/dev/null`) with the real stdio parked on fds 7/8/9. Anything that must reach the user during startup goes through `splash_stage` (progress), `splash_warn` (deferred warnings), or a non-zero exit (`splash_abort` in the `cleanup` trap replays the failing stage's log). `egress/egress.sh` uses the `_egress_stage`/`_egress_warn` hooks for this.
+- Modes: `verbose` (`-v`/`--verbose`/`SEALOCK_VERBOSE`, nothing captured), `plain` (stderr not a TTY, `TERM=dumb`, or terminal too small: one line per stage on stdout), `anim` (sea lock animation on stderr, then a one-line `splash_summary`).
+- New startup work must be counted in `STARTUP_STAGES` and announced with `splash_stage` so the gates track real progress. The animation only waits (bounded, about a second at most) in interactive sessions via `splash_end settle`; `-c`/`-p` must never be delayed.
+- Keep the art pure ASCII, honor `NO_COLOR`, and keep `splash/splash.sh` Bash 3.2 compatible (fixed fd numbers, no `{var}>` redirections).
+
 ### Synced Files & Compatibility
 
 - **`install.sh` == `docs/install.sh`**: Must remain byte-for-byte identical (enforced by `tests/test_cli.sh`).
 - **Docs & Landing Page**: When changing CLI flags, agents, toolchains, or presets, update `sealock` (`_print_usage`), `README.md`, `docs/index.html`, `docs/main.js`, and `docs/llms.txt` as appropriate.
-- **Shell portability**: `install.sh` is POSIX `sh` (`#!/bin/sh`, `set -eu`). `egress/egress.sh` avoids Bash 4+ associative arrays for Bash 3.2 compatibility. Preserve legacy `AGENT_NET`/`AGENT_ALLOW`/`AGENT_AUTH` env fallbacks behind `SEALOCK_*`.
+- **Landing page recordings**: The terminals on the landing page are videos of real Sealock output in `docs/media/` (`sealock-startup.*`, `sealock-egress.*`), each with a hidden text transcript next to its `<video>` in `docs/index.html`. When startup output, the splash art, the summary line, or the egress block summary changes, re-record them with `tools/record-demo/record-demo.sh` (needs Node with Playwright, Python 3 and ffmpeg; no container runtime) and update the transcripts; never hand-write terminal output there.
+- **Shell portability**: `install.sh` is POSIX `sh` (`#!/bin/sh`, `set -eu`). `egress/egress.sh` and `splash/splash.sh` avoid Bash 4+ associative arrays for Bash 3.2 compatibility. Preserve legacy `AGENT_NET`/`AGENT_ALLOW`/`AGENT_AUTH` env fallbacks behind `SEALOCK_*`.
 
 ## Validation & Testing
 
@@ -96,7 +109,8 @@ Run all checks locally before finishing changes (matches `.github/workflows/smok
 # 1. ShellCheck (exact CI invocations)
 shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
 shellcheck -s sh install.sh docs/install.sh
-shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh
+shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh splash/splash.sh
+shellcheck tools/record-demo/record-demo.sh tools/record-demo/sim-runtime
 
 # 2. CLI, presets, sensitive-file scanner, plugin auth isolation, Herdr & install.sh tests
 ./tests/test_cli.sh

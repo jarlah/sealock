@@ -262,5 +262,16 @@
     }
   }
 
+  // Terminal recordings autoplay muted; visitors who prefer reduced motion
+  // get the poster frame with playback controls instead.
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (reducedMotion.matches) {
+    document.querySelectorAll("video.terminal-video").forEach((video) => {
+      video.removeAttribute("autoplay");
+      video.pause();
+      video.controls = true;
+    });
+  }
+
   render();
 })();

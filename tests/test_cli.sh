@@ -50,7 +50,7 @@ assert_not_contains() {
 }
 
 # 1. Bash syntax check for all shell scripts
-for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/herdr/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh; do
+for f in "$REPO_DIR/sealock" "$REPO_DIR"/*.sh "$REPO_DIR"/egress/*.sh "$REPO_DIR"/herdr/*.sh "$REPO_DIR"/splash/*.sh "$REPO_DIR"/agents/*.sh "$REPO_DIR"/tests/*.sh "$REPO_DIR"/tools/record-demo/record-demo.sh "$REPO_DIR"/tools/record-demo/sim-runtime; do
     if bash -n "$f"; then
         pass "bash -n $(basename "$f")"
     else
@@ -635,6 +635,228 @@ EOF
     grep -Fq -- '--entrypoint sh sealock-antigravity-java-node -c true' <<< "$lines"
 }
 run_isolated "multi-toolchain qualifies intermediate BASE_IMAGE refs with localhost/ on Podman" test_multi_toolchain_podman_qualification
+
+# 10. Startup splash: captured build output, --verbose, failure replay & animation
+_write_splash_mock_runtime() {
+    # Noisy mock runtime: builds print to stdout/stderr, MOCK_FAIL=<image>
+    # makes that image's build fail, and the egress proxy lifecycle calls
+    # answer as a healthy proxy would.
+    cat > "$1" <<'EOF'
+#!/bin/sh
+case "${1:-}" in
+    --version)
+        echo "Docker version 27.0.0"
+        ;;
+    build)
+        echo "MOCK_BUILD_OUTPUT for $3"
+        echo "MOCK_BUILD_STDERR for $3" >&2
+        if [ "${MOCK_FAIL:-}" = "$3" ]; then
+            echo "MOCK_BUILD_ERROR in $3" >&2
+            exit 17
+        fi
+        ;;
+    logs)
+        echo "EGRESS_PROXY_READY"
+        if [ -n "${MOCK_BLOCKED:-}" ]; then
+            echo "EGRESS_BLOCKED CONNECT b.example:443 reason=not_in_allowlist"
+            echo "EGRESS_BLOCKED GET a.example:80 reason=not_in_allowlist"
+            echo "EGRESS_BLOCKED GET a.example:80 reason=not_in_allowlist"
+        fi
+        ;;
+    inspect)
+        case "$3" in
+            *State.Running*) echo "true" ;;
+            *) echo "10.89.0.2" ;;
+        esac
+        ;;
+    run)
+        echo "MOCK_AGENT_RAN"
+        ;;
+esac
+exit 0
+EOF
+    chmod +x "$1"
+}
+
+test_splash_plain_and_verbose_output() {
+    local mock_rt out rc
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-docker"
+    _write_splash_mock_runtime "$mock_rt"
+    mkdir "$tmp_dir/work"
+    unset SEALOCK_VERBOSE HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+
+    # Default without a TTY: stage lines stay, runtime build output is hidden
+    out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -t java -d "$tmp_dir/work" --net none -c true 2>&1)
+    grep -Fxq "Building sealock-herdr..." <<< "$out"
+    grep -Fxq "Building sealock-claude-java..." <<< "$out"
+    grep -Fxq "Outbound egress: none (offline)" <<< "$out"
+    grep -Fq "Starting claude (java)" <<< "$out"
+    grep -Fxq "MOCK_AGENT_RAN" <<< "$out"
+    if grep -Fq "MOCK_BUILD" <<< "$out"; then return 1; fi
+
+    # --verbose / -v / SEALOCK_VERBOSE restore the full runtime output
+    out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --net none --verbose -c true 2>&1)
+    grep -Fxq "Building sealock-claude..." <<< "$out"
+    grep -Fxq "MOCK_BUILD_OUTPUT for sealock-claude" <<< "$out"
+    grep -Fxq "MOCK_BUILD_STDERR for sealock-claude" <<< "$out"
+    out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --net none -v -c true 2>&1)
+    grep -Fxq "MOCK_BUILD_OUTPUT for sealock-herdr" <<< "$out"
+    out=$(SEALOCK_VERBOSE=true RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --net none -c true 2>&1)
+    grep -Fxq "MOCK_BUILD_OUTPUT for sealock-herdr" <<< "$out"
+
+    rc=0
+    out=$(SEALOCK_VERBOSE=maybe RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --net none -c true 2>&1) || rc=$?
+    [ "$rc" -ne 0 ]
+    grep -Fq "invalid boolean value 'maybe' for SEALOCK_VERBOSE" <<< "$out"
+
+    # With nothing to build or start there are no stage lines at all
+    out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --net none --no-build -c true 2>&1)
+    grep -Fxq "MOCK_AGENT_RAN" <<< "$out"
+    if grep -Fq "Building" <<< "$out"; then return 1; fi
+}
+run_isolated "startup output is captured by default and restored by --verbose/SEALOCK_VERBOSE" test_splash_plain_and_verbose_output
+
+test_splash_failure_replays_failing_stage() {
+    local mock_rt out err rc
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-docker"
+    _write_splash_mock_runtime "$mock_rt"
+    mkdir "$tmp_dir/work"
+    unset SEALOCK_VERBOSE
+
+    rc=0
+    out=$(MOCK_FAIL=sealock-claude-java RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a claude -t java,node -d "$tmp_dir/work" --net none -c true 2>"$tmp_dir/err") || rc=$?
+    err=$(cat "$tmp_dir/err")
+    [ "$rc" -eq 17 ]
+    grep -Fq "startup failed (exit 17) during: Building sealock-claude-java. Captured output:" <<< "$err"
+    grep -Fxq "MOCK_BUILD_OUTPUT for sealock-claude-java" <<< "$err"
+    grep -Fxq "MOCK_BUILD_ERROR in sealock-claude-java" <<< "$err"
+    # Only the failing stage is replayed, and nothing runs after it
+    if grep -Fq "for sealock-herdr" <<< "$err"; then return 1; fi
+    if grep -Fq "sealock-claude-java-node" <<< "$out$err"; then return 1; fi
+    if grep -Fq "MOCK_AGENT_RAN" <<< "$out"; then return 1; fi
+}
+run_isolated "failed startup stage replays its captured output and exit code" test_splash_failure_replays_failing_stage
+
+test_splash_restricted_egress_summary_and_warnings() {
+    local mock_rt out err
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-docker"
+    _write_splash_mock_runtime "$mock_rt"
+    mkdir "$tmp_dir/work"
+    unset SEALOCK_VERBOSE SEALOCK_ALLOW AGENT_ALLOW HTTPS_PROXY http_proxy https_proxy
+
+    out=$(HTTP_PROXY="http://localhost:3128" RUNTIME="$mock_rt" \
+        "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --no-agent-hosts --allow example.com,example.org \
+        --log-egress -c true 2>"$tmp_dir/err")
+    err=$(cat "$tmp_dir/err")
+    grep -Fxq "Building sealock-egress-proxy..." <<< "$out"
+    grep -Fxq "Outbound egress: restricted (2 allowed host rules)" <<< "$out"
+    grep -Fxq "  Allowed: example.com,example.org" <<< "$out"
+    if grep -Fq "Starting egress proxy" <<< "$out"; then return 1; fi
+    if grep -Fq "MOCK_BUILD" <<< "$out$err"; then return 1; fi
+    # Warnings raised while output is captured are still shown
+    grep -Fq "Warning: host HTTP_PROXY points to localhost" <<< "$err"
+
+    unset HTTP_PROXY
+    out=$(RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --no-agent-hosts -c true 2>/dev/null)
+    grep -Fq "Outbound egress: restricted (0 allowed hosts" <<< "$out"
+
+    # Blocked requests are summarised on exit as a deduplicated ", "-separated list
+    err=$(MOCK_BLOCKED=1 RUNTIME="$mock_rt" "$REPO_DIR/sealock" -a claude -d "$tmp_dir/work" --no-agent-hosts -c true 2>&1 >/dev/null)
+    grep -Fxq "Egress proxy blocked 3 outbound request(s): a.example:80 (reason=not_in_allowlist), b.example:443 (reason=not_in_allowlist)" <<< "$err"
+}
+run_isolated "restricted egress summary and deferred warnings survive output capture" test_splash_restricted_egress_summary_and_warnings
+
+test_splash_render_frames() {
+    local g plain lines line row esc=$'\033'
+    # shellcheck source=splash/splash.sh
+    source "$REPO_DIR/splash/splash.sh"
+    NO_COLOR=1 _splash_init_colors
+    _splash_init_art
+
+    for g in 0 1 2 3 4; do
+        _splash_render 7 "$g" "$g" 4 "Building sealock-claude" 3
+        plain=$(printf '%s' "$_SPLASH_FRAME" | sed "s/${esc}8//g; s/${esc}\\[K//g" | tr -d '\r')
+        if grep -q "$esc" <<< "$plain"; then return 1; fi
+        lines=$(printf '%s\n' "$plain" | wc -l | tr -d ' ')
+        [ "$lines" -eq "$_SPLASH_LINES" ]
+        # Walls and all seven water rows keep the exact channel width, so gate
+        # leaves never shift the art.
+        row=0
+        while IFS= read -r line; do
+            row=$((row + 1))
+            if [ "$row" -le 9 ]; then
+                [ "${#line}" -eq $((_SPLASH_W + 2)) ]
+            fi
+        done <<< "$plain"
+        if [ "$g" -eq 4 ]; then
+            grep -Fq "[ chamber sealed ]" <<< "$plain"
+            grep -Fq ">" <<< "$plain"
+        else
+            if grep -Fq "sealed" <<< "$plain"; then return 1; fi
+            if grep -Fq ">" <<< "$plain"; then return 1; fi
+        fi
+        grep -Fq "Building sealock-claude 3s" <<< "$plain"
+    done
+
+    # Colors are on by default and fully disabled by NO_COLOR
+    unset NO_COLOR
+    _splash_init_colors
+    _splash_render 0 0 0 4 "x" 0
+    grep -Fq "${esc}[36m" <<< "$_SPLASH_FRAME"
+}
+run_isolated "sea lock frames keep their geometry and honor NO_COLOR" test_splash_render_frames
+
+test_splash_animation_on_tty() {
+    local mock_rt out esc=$'\033'
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir:-}"' EXIT
+    mock_rt="$tmp_dir/mock-docker"
+    _write_splash_mock_runtime "$mock_rt"
+    mkdir "$tmp_dir/work"
+    unset SEALOCK_VERBOSE NO_COLOR
+    export TERM=xterm RUNTIME="$mock_rt"
+
+    # Interactive session: the gates close fully, the art is erased, the
+    # cursor comes back and a single summary line is left.
+    out=$(script -qec "'$REPO_DIR/sealock' -a claude -t java -d '$tmp_dir/work' --net none" /dev/null </dev/null)
+    grep -Fq "${esc}[?25l" <<< "$out"
+    grep -Fq "[ chamber sealed ]" <<< "$out"
+    grep -Fq "${esc}[J${esc}[?25h" <<< "$out"
+    grep -Fq "sealock: claude (java) | net none | auth env | $tmp_dir/work" <<< "$out"
+    grep -Fq "MOCK_AGENT_RAN" <<< "$out"
+    if grep -Fq "MOCK_BUILD" <<< "$out"; then return 1; fi
+    if grep -Fq "Starting claude" <<< "$out"; then return 1; fi
+
+    # --verbose on a TTY: no animation, classic output
+    out=$(script -qec "'$REPO_DIR/sealock' -a claude -d '$tmp_dir/work' --net none --verbose -c true" /dev/null </dev/null)
+    grep -Fq "MOCK_BUILD_OUTPUT for sealock-claude" <<< "$out"
+    grep -Fq "Starting claude (base)" <<< "$out"
+    if grep -Fq "${esc}[?25l" <<< "$out"; then return 1; fi
+
+    # A failing stage erases the animation and replays the captured output
+    out=$(script -qec "MOCK_FAIL=sealock-claude '$REPO_DIR/sealock' -a claude -d '$tmp_dir/work' --net none -c true" /dev/null </dev/null || true)
+    grep -Fq "${esc}[J${esc}[?25h" <<< "$out"
+    grep -Fq "startup failed (exit 17) during: Building sealock-claude." <<< "$out"
+    grep -Fq "MOCK_BUILD_ERROR in sealock-claude" <<< "$out"
+    if grep -Fq "MOCK_AGENT_RAN" <<< "$out"; then return 1; fi
+
+    # TERM=dumb falls back to plain stage lines
+    out=$(TERM=dumb script -qec "'$REPO_DIR/sealock' -a claude -d '$tmp_dir/work' --net none -c true" /dev/null </dev/null)
+    grep -Fq "Building sealock-claude..." <<< "$out"
+    if grep -Fq "${esc}[?25l" <<< "$out"; then return 1; fi
+}
+if script --version 2>/dev/null | grep -q 'util-linux'; then
+    run_isolated "sea lock animation runs on a TTY, cleans up and leaves a summary line" test_splash_animation_on_tty
+else
+    echo "SKIP: sea lock TTY animation test (needs util-linux script)"
+fi
 
 echo
 echo "Summary: $PASS passed, $FAIL failed"
