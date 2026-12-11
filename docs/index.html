@@ -303,8 +303,7 @@
           <div class="terminal-body">
             <div class="t-line"><span class="t-prompt">$</span> <span class="t-cmd">sealock -a claude -t java --herdr --allow maven</span></div>
             <div class="t-line"><span class="t-dim">Scanning /home/dev/billing-api for sensitive files...</span> <span class="t-ok">clean</span></div>
-            <div class="t-line"><span class="t-ok">Outbound egress:</span> restricted (6 allowed host rules)</div>
-            <div class="t-line"><span class="t-sky">Starting claude (java, herdr)</span> <span class="t-dim">auth: env, net: restricted</span></div>
+            <div class="t-line"><span class="t-warn">&gt;|&lt;</span> <span class="t-sky">sealock: claude (java, herdr)</span> <span class="t-dim">| net restricted (6 host rules) | auth env | /home/dev/billing-api</span></div>
             <div class="t-line"> </div>
             <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  api.anthropic.com:443</div>
             <div class="t-line"><span class="t-dim">  [egress proxy]</span> <span class="t-ok">ALLOW</span>  repo1.maven.org:443</div>

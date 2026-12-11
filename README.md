@@ -57,6 +57,7 @@ sealock [options]
 | `--herdr` | Launch an interactive [Herdr](https://herdr.dev) workspace and auto-start the selected agent in pane 1 | off |
 | `--no-herdr` | Disable Herdr even if `SEALOCK_HERDR` is set | off |
 | `--no-build` | Skip building images (use already-built local images) | off |
+| `-v`, `--verbose` | Show image build and startup output instead of the [startup animation](#startup-animation) | off |
 | `-h`, `--help` | Show help and exit | — |
 
 `-c` and `-p` are mutually exclusive, cannot be combined with `--herdr`, and drop the TTY so the script works in CI or scripts. (When `SEALOCK_HERDR=1` is set in your environment, `-c` and `-p` automatically bypass Herdr.)
@@ -88,6 +89,30 @@ sealock [options]
 | `SEALOCK_ALLOW` | Comma-separated extra hosts/presets combined with `--allow` (falls back to legacy `AGENT_ALLOW`) | — |
 | `SEALOCK_AUTH` | Default `--auth` mode (falls back to legacy `AGENT_AUTH`) | `env` (or `none` for `-c`) |
 | `SEALOCK_HERDR` | Set to `1`/`true` to launch Herdr by default for interactive sessions | `0` |
+| `SEALOCK_VERBOSE` | Set to `1`/`true` to always show build and startup output (same as `--verbose`) | `0` |
+| `NO_COLOR` | Set to any value to draw the startup animation without colors | — |
+
+### Startup animation
+
+While Sealock builds images and starts the egress proxy, the container runtime's output is captured and an ASCII sea lock is drawn instead: its gates swing shut as each startup stage finishes, then the animation is erased and a single summary line (agent, toolchains, network policy, auth mode, directory) is left behind.
+
+```text
+  ===============o============================
+   ~ ~  ~   ~~   \  .   .   .   .   .   .   .
+   ~   ~~  ~  ~ ~ \   .   .   .   .   .   .
+  ~~  ~  ~ ~  ~    \    .   .   .   .   .   .
+    ~ ~  ~   ~~  ~  > .   .   .   .   .   .
+    ~   ~~  ~  ~ ~ /    .   .   .   .   .   .
+   ~~  ~  ~ ~  ~  /   .   .   .   .   .   .
+  ~  ~ ~  ~   ~~ /  .   .   .   .   .   .   .
+  ===============o============================
+     open sea               [ chamber sealed ]
+```
+
+- If a build or the proxy fails to start, the animation is removed and the captured output of the failing stage is printed, so errors are never hidden.
+- Interactive sessions let the gates finish closing (this adds at most about a second, and only when every image is already cached); `-c` and `-p` runs never wait for the animation.
+- Without a terminal on stderr (pipes, CI) or with `TERM=dumb`, no animation is drawn: Sealock prints one short line per stage and still hides the runtime's build output.
+- Pass `-v`/`--verbose` or set `SEALOCK_VERBOSE=1` to see the full build and startup output instead.
 
 ## Outbound Access Control
 

@@ -17,7 +17,7 @@ jobs:
         run: |
           shellcheck -x -P SCRIPTDIR sealock check_sensitive.sh herdr/launch.sh herdr/agent-helper.sh tests/test_cli.sh
           shellcheck -s sh install.sh docs/install.sh
-          shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh
+          shellcheck -s bash -e SC2034 agents/*.sh egress/egress.sh herdr/herdr.sh splash/splash.sh
 
       - name: CLI & plugin unit tests
         run: ./tests/test_cli.sh

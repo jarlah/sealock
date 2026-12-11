@@ -265,15 +265,35 @@ _egress_write_maven_settings() {
 EOF
 }
 
+# Progress and warning hooks: sealock routes these through its startup splash
+# (splash/splash.sh); fall back to plain output when used standalone.
+_egress_stage() {
+    if declare -F splash_stage >/dev/null; then
+        splash_stage "$@"
+    elif [ -z "${2:-}" ]; then
+        echo "$1..."
+    fi
+}
+
+_egress_warn() {
+    if declare -F splash_warn >/dev/null; then
+        splash_warn "$1"
+    else
+        echo "$1" >&2
+    fi
+}
+
 egress_start() {
     local allow_private="$1"
     local log_egress="$2"
     local no_build="$3"
 
     if [ "$no_build" -eq 0 ]; then
-        echo "Building $EGRESS_PROXY_IMAGE..."
+        _egress_stage "Building $EGRESS_PROXY_IMAGE"
         "$RUNTIME" build -t "$EGRESS_PROXY_IMAGE" -f "$EGRESS_PROXY_DOCKERFILE" "$EGRESS_DIR"
     fi
+
+    _egress_stage "Starting egress proxy" anim-only
 
     local session_id
     session_id="sealock-egress-$$-$(date +%s)-$RANDOM"
@@ -307,7 +327,7 @@ egress_start() {
     if [ -n "$host_http_proxy" ]; then
         case "$host_http_proxy" in
             *://localhost*|*://127.0.0.1*|*://\[::1\]*)
-                echo "Warning: host HTTP_PROXY points to localhost and cannot be reached from the egress proxy container." >&2
+                _egress_warn "Warning: host HTTP_PROXY points to localhost and cannot be reached from the egress proxy container."
                 ;;
             *)
                 proxy_env+=(-e "UPSTREAM_HTTP_PROXY=$host_http_proxy")
@@ -317,7 +337,7 @@ egress_start() {
     if [ -n "$host_https_proxy" ]; then
         case "$host_https_proxy" in
             *://localhost*|*://127.0.0.1*|*://\[::1\]*)
-                echo "Warning: host HTTPS_PROXY points to localhost and cannot be reached from the egress proxy container." >&2
+                _egress_warn "Warning: host HTTPS_PROXY points to localhost and cannot be reached from the egress proxy container."
                 ;;
             *)
                 proxy_env+=(-e "UPSTREAM_HTTPS_PROXY=$host_https_proxy")
@@ -394,12 +414,19 @@ egress_start() {
         -e "GRADLE_OPTS=$jvm_proxy_opts"
         -v "$EGRESS_MAVEN_SETTINGS:/tmp/egress-maven-settings.xml:ro"
     )
+}
 
+# Print the restricted-mode egress policy (and, with --log-egress, the
+# resolved allowlist).
+egress_describe() {
+    local log_egress="${1:-0}"
     if [ ${#EGRESS_RESOLVED_RULES[@]} -eq 0 ]; then
         echo "Outbound egress: restricted (0 allowed hosts — all outbound blocked)"
     else
         echo "Outbound egress: restricted (${#EGRESS_RESOLVED_RULES[@]} allowed host rules)"
         if [ "$log_egress" -eq 1 ]; then
+            local allowlist_csv
+            allowlist_csv=$(IFS=','; printf '%s' "${EGRESS_RESOLVED_RULES[*]}")
             echo "  Allowed: $allowlist_csv"
         fi
     fi

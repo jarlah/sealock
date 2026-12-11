@@ -62,7 +62,7 @@ main() {
 
     tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR" --strip-components=1
 
-    if [ ! -f "$EXTRACT_DIR/sealock" ] || [ ! -d "$EXTRACT_DIR/dockerfiles" ] || [ ! -d "$EXTRACT_DIR/agents" ] || [ ! -d "$EXTRACT_DIR/egress" ] || [ ! -d "$EXTRACT_DIR/herdr" ]; then
+    if [ ! -f "$EXTRACT_DIR/sealock" ] || [ ! -d "$EXTRACT_DIR/dockerfiles" ] || [ ! -d "$EXTRACT_DIR/agents" ] || [ ! -d "$EXTRACT_DIR/egress" ] || [ ! -d "$EXTRACT_DIR/herdr" ] || [ ! -d "$EXTRACT_DIR/splash" ]; then
         err "downloaded archive does not look like a valid Sealock release"
     fi
 

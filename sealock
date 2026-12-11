@@ -21,6 +21,9 @@ HERDR_MODE_RAW="${SEALOCK_HERDR:-}"
 HERDR_MODE=0
 HERDR_EXPLICIT=0
 HERDR_CLI_SET=0
+VERBOSE_RAW="${SEALOCK_VERBOSE:-}"
+VERBOSE=0
+VERBOSE_CLI_SET=0
 
 _resolve_script_dir() {
     local src="${BASH_SOURCE[0]}"
@@ -47,6 +50,8 @@ source "$SCRIPT_DIR/check_sensitive.sh"
 source "$SCRIPT_DIR/egress/egress.sh"
 # shellcheck source=herdr/herdr.sh
 source "$SCRIPT_DIR/herdr/herdr.sh"
+# shellcheck source=splash/splash.sh
+source "$SCRIPT_DIR/splash/splash.sh"
 
 list_values() {
     local dir="$1"
@@ -92,6 +97,8 @@ _print_usage() {
     echo "      --auth <mode>        Credential mode: env (default for agent/-p), none (default"
     echo "                           for -c), or host (opt-in minimal host config/auth copy)"
     echo "      --no-build           Skip image builds (use already-built local images)"
+    echo "  -v, --verbose            Show image build and startup output instead of the"
+    echo "                           sea lock startup animation"
     echo "  -h, --help               Show this help and exit"
     echo
     echo "Environment:"
@@ -100,6 +107,8 @@ _print_usage() {
     echo "  SEALOCK_ALLOW  Comma-separated extra outbound hosts/presets (combined with --allow; legacy: AGENT_ALLOW)"
     echo "  SEALOCK_AUTH   Default credential mode (overridden by --auth; legacy: AGENT_AUTH)"
     echo "  SEALOCK_HERDR  Set to 1/true to launch Herdr by default for interactive sessions"
+    echo "  SEALOCK_VERBOSE  Set to 1/true to always show build and startup output (same as --verbose)"
+    echo "  NO_COLOR       Set to any value to draw the startup animation without colors"
 }
 
 usage() {
@@ -239,6 +248,11 @@ while [ "$#" -gt 0 ]; do
             NO_BUILD=1
             shift
             ;;
+        -v|--verbose)
+            VERBOSE=1
+            VERBOSE_CLI_SET=1
+            shift
+            ;;
         --herdr)
             HERDR_MODE=1
             HERDR_EXPLICIT=1
@@ -272,6 +286,10 @@ fi
 
 if [ "$HERDR_CLI_SET" -eq 0 ]; then
     HERDR_MODE=$(herdr_parse_bool "$HERDR_MODE_RAW" "SEALOCK_HERDR") || usage 1
+fi
+
+if [ "$VERBOSE_CLI_SET" -eq 0 ]; then
+    VERBOSE=$(herdr_parse_bool "$VERBOSE_RAW" "SEALOCK_VERBOSE") || usage 1
 fi
 
 if [ -n "$COMMAND" ] || [ -n "$PROMPT" ]; then
@@ -404,6 +422,7 @@ source "$AGENT_PLUGIN"
 
 cleanup() {
     local rc=$?
+    splash_abort "$rc" || true
     egress_cleanup "$LOG_EGRESS" || true
     herdr_cleanup || true
     if declare -F agent_cleanup >/dev/null; then
@@ -456,7 +475,23 @@ if [[ "$RUNTIME_VERSION_OUTPUT" == *[Pp]odman* ]]; then
     IS_PODMAN=1
 fi
 
+# Startup stages (image builds, egress proxy) run behind the splash: their
+# output is captured and only replayed if one of them fails. --verbose keeps
+# everything on the terminal instead.
+STARTUP_STAGES=0
 if [ "$NO_BUILD" -eq 0 ]; then
+    STARTUP_STAGES=$((2 + ${#TOOLCHAINS[@]}))
+fi
+if [ "$NET_MODE" = "restricted" ]; then
+    STARTUP_STAGES=$((STARTUP_STAGES + 1))
+    if [ "$NO_BUILD" -eq 0 ]; then
+        STARTUP_STAGES=$((STARTUP_STAGES + 1))
+    fi
+fi
+splash_begin "$VERBOSE" "$STARTUP_STAGES"
+
+if [ "$NO_BUILD" -eq 0 ]; then
+    splash_stage "Building $HERDR_IMAGE"
     herdr_build_image
 
     HERDR_BUILD_REF="$HERDR_IMAGE"
@@ -466,7 +501,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
         HERDR_BUILD_REF="localhost/$HERDR_IMAGE"
     fi
 
-    echo "Building $AGENT_BASE_IMAGE..."
+    splash_stage "Building $AGENT_BASE_IMAGE"
     "$RUNTIME" build \
         -t "$AGENT_BASE_IMAGE" \
         --build-arg "HERDR_IMAGE=$HERDR_BUILD_REF" \
@@ -480,7 +515,7 @@ if [ "$NO_BUILD" -eq 0 ]; then
         if [ "$IS_PODMAN" -eq 1 ]; then
             _base_ref="localhost/$_prev_image"
         fi
-        echo "Building $_next_image..."
+        splash_stage "Building $_next_image"
         "$RUNTIME" build \
             -t "$_next_image" \
             --build-arg "BASE_IMAGE=$_base_ref" \
@@ -491,25 +526,54 @@ if [ "$NO_BUILD" -eq 0 ]; then
 fi
 
 NET_DOCKER_ARGS=()
+NET_SUMMARY="$NET_MODE"
 case "$NET_MODE" in
     restricted)
         egress_start "$ALLOW_PRIVATE" "$LOG_EGRESS" "$NO_BUILD"
         NET_DOCKER_ARGS=("${EGRESS_DOCKER_ARGS[@]}")
+        if [ "${#EGRESS_RESOLVED_RULES[@]}" -eq 0 ]; then
+            NET_SUMMARY="restricted (all outbound blocked)"
+        else
+            NET_SUMMARY="restricted (${#EGRESS_RESOLVED_RULES[@]} host rules)"
+        fi
         ;;
     none)
-        echo "Outbound egress: none (offline)"
         NET_DOCKER_ARGS=(--network none)
         ;;
     unrestricted)
-        echo "Outbound egress: unrestricted"
         ;;
 esac
+
+# Interactive sessions let the gates finish closing (about a second at
+# most); -c/-p runs never wait on the animation.
+if [ -z "$COMMAND" ] && [ -z "$PROMPT" ]; then
+    splash_end settle
+else
+    splash_end
+fi
 
 HERDR_LABEL=""
 if [ "$HERDR_MODE" -eq 1 ]; then
     HERDR_LABEL=", herdr"
 fi
-echo "Starting $AGENT ($TOOLCHAIN_LABEL$HERDR_LABEL) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
+if [ "$SPLASH_MODE" = "anim" ]; then
+    # The animation leaves a single recap line behind.
+    _dir_summary="$TARGET_DIR"
+    if [ -n "$READONLY" ]; then
+        _dir_summary="$TARGET_DIR (read-only)"
+    fi
+    splash_summary "sealock: $AGENT ($TOOLCHAIN_LABEL$HERDR_LABEL) | net $NET_SUMMARY | auth $AUTH_MODE | $_dir_summary"
+    if [ "$NET_MODE" = "restricted" ] && [ "$LOG_EGRESS" -eq 1 ]; then
+        egress_describe "$LOG_EGRESS" | sed -n '2,$p' >&2
+    fi
+else
+    case "$NET_MODE" in
+        restricted)   egress_describe "$LOG_EGRESS" ;;
+        none)         echo "Outbound egress: none (offline)" ;;
+        unrestricted) echo "Outbound egress: unrestricted" ;;
+    esac
+    echo "Starting $AGENT ($TOOLCHAIN_LABEL$HERDR_LABEL) in: $TARGET_DIR (readonly: ${READONLY:+true}${READONLY:-false}, auth: $AUTH_MODE, net: $NET_MODE)"
+fi
 
 USER_ARGS=(--user "$(id -u):$(id -g)")
 if [ "$IS_PODMAN" -eq 1 ]; then

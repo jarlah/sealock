@@ -16,6 +16,10 @@ Sealock lets engineers run autonomous coding agents (Claude Code, OpenAI Codex C
 
 Every agent and toolchain image includes Herdr (`herdr.dev`). Running `sealock --herdr` (or setting `SEALOCK_HERDR=1`) opens an interactive Herdr workspace in `/app`, auto-starts the selected agent in pane 1, and provides `sealock-agent` to spawn additional autonomous agent instances across split panes, tabs, and git worktrees inside the same sandbox and egress policy.
 
+## Startup Output
+
+Image builds and egress proxy startup run behind an ASCII sea lock animation whose gates close as each stage completes; afterwards one summary line (agent, toolchains, network policy, auth mode, directory) remains. Build output is captured and replayed only if a stage fails. Without a TTY (CI, pipes) Sealock prints one short line per stage instead. `-v`/`--verbose` or `SEALOCK_VERBOSE=1` shows the full container runtime output; `NO_COLOR` disables animation colors.
+
 ## Supported Agents & Toolchains
 
 - **Agents (`-a`)**: `claude`, `codex`, `gemini`, `antigravity` (`agy`), `opencode`, `aider`
