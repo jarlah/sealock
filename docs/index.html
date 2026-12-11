@@ -204,15 +204,53 @@
       </nav>
 
       <div class="nav-actions">
-        <a class="btn btn-secondary btn-sm" href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">
+        <a class="btn btn-secondary btn-sm nav-github" href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.02c-3.34.73-4.04-1.61-4.04-1.61a3.18 3.18 0 0 0-1.33-1.76c-1.09-.74.08-.73.08-.73a2.52 2.52 0 0 1 1.84 1.24 2.56 2.56 0 0 0 3.5 1 2.56 2.56 0 0 1 .76-1.6c-2.67-.3-5.47-1.34-5.47-5.93a4.64 4.64 0 0 1 1.24-3.22 4.31 4.31 0 0 1 .12-3.18s1-.32 3.3 1.23a11.38 11.38 0 0 1 6 0c2.3-1.55 3.3-1.23 3.3-1.23a4.31 4.31 0 0 1 .12 3.18 4.64 4.64 0 0 1 1.24 3.22c0 4.6-2.81 5.62-5.49 5.92a2.87 2.87 0 0 1 .82 2.23v3.3c0 .32.22.69.83.58A12 12 0 0 0 12 .5Z"/>
           </svg>
           GitHub
         </a>
-        <a class="btn btn-primary btn-sm" href="#quickstart">Get Started</a>
+        <a class="btn btn-primary btn-sm nav-cta" href="#quickstart">Get Started</a>
+        <button
+          class="nav-toggle"
+          id="nav-toggle"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+          aria-controls="mobile-nav"
+        >
+          <svg class="icon-menu" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <line x1="4" y1="17" x2="20" y2="17"/>
+          </svg>
+          <svg class="icon-close" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="6" y1="6" x2="18" y2="18"/>
+            <line x1="18" y1="6" x2="6" y2="18"/>
+          </svg>
+        </button>
       </div>
     </div>
+
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden>
+      <div class="container mobile-nav-inner">
+        <a href="#architecture">How it works</a>
+        <a href="#herdr">Multi-agent</a>
+        <a href="#builder">Builder</a>
+        <a href="#agents">Agents</a>
+        <a href="#faq">FAQ</a>
+        <a href="#quickstart">Quick start</a>
+        <div class="mobile-nav-actions">
+          <a class="btn btn-secondary" href="https://github.com/jarlah/sealock" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.02c-3.34.73-4.04-1.61-4.04-1.61a3.18 3.18 0 0 0-1.33-1.76c-1.09-.74.08-.73.08-.73a2.52 2.52 0 0 1 1.84 1.24 2.56 2.56 0 0 0 3.5 1 2.56 2.56 0 0 1 .76-1.6c-2.67-.3-5.47-1.34-5.47-5.93a4.64 4.64 0 0 1 1.24-3.22 4.31 4.31 0 0 1 .12-3.18s1-.32 3.3 1.23a11.38 11.38 0 0 1 6 0c2.3-1.55 3.3-1.23 3.3-1.23a4.31 4.31 0 0 1 .12 3.18 4.64 4.64 0 0 1 1.24 3.22c0 4.6-2.81 5.62-5.49 5.92a2.87 2.87 0 0 1 .82 2.23v3.3c0 .32.22.69.83.58A12 12 0 0 0 12 .5Z"/>
+            </svg>
+            GitHub
+          </a>
+          <a class="btn btn-primary" href="#quickstart">Get Started</a>
+        </div>
+      </div>
+    </nav>
   </header>
 
   <main id="top">
@@ -458,11 +496,11 @@
       <div class="container herdr-grid">
         <div>
           <div class="section-kicker">Multi-Agent Sessions</div>
-          <h2 style="margin:0 0 14px; font-size:clamp(1.75rem,3vw,2.4rem); font-weight:800; letter-spacing:-0.03em; line-height:1.15;">
+          <h2 class="herdr-title">
             Herd multiple agents inside one locked-down session.
           </h2>
-          <p style="margin:0; color:var(--text-2); font-size:1.01rem;">
-            One sandbox, one egress allowlist, as many agents and shells as your task needs. Every Sealock image ships with <a href="https://herdr.dev" target="_blank" rel="noopener" style="color:var(--cyan); text-decoration:underline;">Herdr</a> preconfigured for container use.
+          <p class="herdr-lead">
+            One sandbox, one egress allowlist, as many agents and shells as your task needs. Every Sealock image ships with <a href="https://herdr.dev" target="_blank" rel="noopener" class="inline-link">Herdr</a> preconfigured for container use.
           </p>
 
           <ul class="herdr-steps">
@@ -603,8 +641,8 @@
             </div>
 
             <div class="builder-output">
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-                <span class="control-label" style="margin:0;">Generated Command</span>
+              <div class="builder-output-head">
+                <span class="control-label">Generated Command</span>
                 <button class="btn btn-primary btn-sm" id="copy-builder-btn" type="button">Copy command</button>
               </div>
               <div class="output-cmd-wrap">
@@ -649,7 +687,7 @@
         </div>
 
         <div class="table-wrap">
-          <table>
+          <table class="compare-table">
             <thead>
               <tr>
                 <th>Protection</th>
@@ -660,40 +698,40 @@
             </thead>
             <tbody>
               <tr>
-                <td>Isolates home dir &amp; sibling repos</td>
-                <td class="tag-no">&#10005; Full host access</td>
-                <td class="tag-yes">&#10003; Bind mount only</td>
-                <td class="col-sealock tag-yes">&#10003; Target dir + secret scan + <code>-r</code></td>
+                <td class="cell-feature">Isolates home dir &amp; sibling repos</td>
+                <td class="tag-no" data-label="Agent on Host">&#10005; Full host access</td>
+                <td class="tag-yes" data-label="Plain Docker">&#10003; Bind mount only</td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; Target dir + secret scan + <code>-r</code></td>
               </tr>
               <tr>
-                <td>Blocks data exfiltration to unlisted hosts</td>
-                <td class="tag-no">&#10005; Wide open</td>
-                <td class="tag-no">&#10005; Wide open bridge</td>
-                <td class="col-sealock tag-yes">&#10003; <code>--internal</code> net + allowlist proxy</td>
+                <td class="cell-feature">Blocks data exfiltration to unlisted hosts</td>
+                <td class="tag-no" data-label="Agent on Host">&#10005; Wide open</td>
+                <td class="tag-no" data-label="Plain Docker">&#10005; Wide open bridge</td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; <code>--internal</code> net + allowlist proxy</td>
               </tr>
               <tr>
-                <td>Prevents SSRF to cloud metadata / LAN</td>
-                <td class="tag-no">&#10005; Reachable</td>
-                <td class="tag-no">&#10005; Reachable</td>
-                <td class="col-sealock tag-yes">&#10003; DNS-first IP validation &amp; pinning</td>
+                <td class="cell-feature">Prevents SSRF to cloud metadata / LAN</td>
+                <td class="tag-no" data-label="Agent on Host">&#10005; Reachable</td>
+                <td class="tag-no" data-label="Plain Docker">&#10005; Reachable</td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; DNS-first IP validation &amp; pinning</td>
               </tr>
               <tr>
-                <td>Protects host OAuth tokens &amp; chat history</td>
-                <td class="tag-no">&#10005; Direct access</td>
-                <td class="tag-partial">~ Often mounts <code>~/.claude</code></td>
-                <td class="col-sealock tag-yes">&#10003; Env-only default, strict 0600 temp copies</td>
+                <td class="cell-feature">Protects host OAuth tokens &amp; chat history</td>
+                <td class="tag-no" data-label="Agent on Host">&#10005; Direct access</td>
+                <td class="tag-partial" data-label="Plain Docker">~ Often mounts <code>~/.claude</code></td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; Env-only default, strict 0600 temp copies</td>
               </tr>
               <tr>
-                <td>Multi-agent panes &amp; git worktrees</td>
-                <td class="tag-partial">~ Manual host setup</td>
-                <td class="tag-no">&#10005; Single process</td>
-                <td class="col-sealock tag-yes">&#10003; Built-in Herdr (<code>--herdr</code>)</td>
+                <td class="cell-feature">Multi-agent panes &amp; git worktrees</td>
+                <td class="tag-partial" data-label="Agent on Host">~ Manual host setup</td>
+                <td class="tag-no" data-label="Plain Docker">&#10005; Single process</td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; Built-in Herdr (<code>--herdr</code>)</td>
               </tr>
               <tr>
-                <td>Rootless Podman &amp; corporate proxy ready</td>
-                <td class="tag-partial">~ Manual</td>
-                <td class="tag-partial">~ UID/setgroups quirks</td>
-                <td class="col-sealock tag-yes">&#10003; Auto UID mapping &amp; upstream chaining</td>
+                <td class="cell-feature">Rootless Podman &amp; corporate proxy ready</td>
+                <td class="tag-partial" data-label="Agent on Host">~ Manual</td>
+                <td class="tag-partial" data-label="Plain Docker">~ UID/setgroups quirks</td>
+                <td class="col-sealock tag-yes" data-label="Sealock">&#10003; Auto UID mapping &amp; upstream chaining</td>
               </tr>
             </tbody>
           </table>
@@ -779,35 +817,35 @@
 
         <div class="steps-grid">
           <div class="step-card">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="step-card-head">
               <span class="arch-tag">Step 01</span>
               <button class="btn btn-secondary btn-sm" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh">Copy</button>
             </div>
-            <h3 style="margin:0;">Install with one line</h3>
+            <h3>Install with one line</h3>
             <pre><code>curl -fsSL https://raw.githubusercontent.com/jarlah/sealock/main/install.sh | sh</code></pre>
-            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Installs to <code>~/.local/share/sealock</code> and links <code>~/.local/bin/sealock</code>. Re-run anytime to update.</p>
+            <p class="step-note">Installs to <code>~/.local/share/sealock</code> and links <code>~/.local/bin/sealock</code>. Re-run anytime to update.</p>
           </div>
 
           <div class="step-card">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="step-card-head">
               <span class="arch-tag">Step 02</span>
               <button class="btn btn-secondary btn-sm" type="button" data-copy="export ANTHROPIC_API_KEY=sk-ant-... && sealock --list-presets">Copy</button>
             </div>
-            <h3 style="margin:0;">Set an API key (or log in inside)</h3>
+            <h3>Set an API key (or log in inside)</h3>
             <pre><code>export ANTHROPIC_API_KEY="sk-ant-..."
 sealock --list-presets</code></pre>
-            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Uses <code>--auth env</code> by default &mdash; or opt in to minimal host credentials with <code>--auth host</code>.</p>
+            <p class="step-note">Uses <code>--auth env</code> by default &mdash; or opt in to minimal host credentials with <code>--auth host</code>.</p>
           </div>
 
           <div class="step-card">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="step-card-head">
               <span class="arch-tag">Step 03</span>
               <button class="btn btn-secondary btn-sm" type="button" data-copy="cd /path/to/your-repo && sealock -a claude --herdr --allow github">Copy</button>
             </div>
-            <h3 style="margin:0;">Launch in any repo</h3>
+            <h3>Launch in any repo</h3>
             <pre><code>cd /path/to/your-repo
 sealock -a claude --herdr --allow github</code></pre>
-            <p style="margin:0; font-size:0.8rem; color:var(--text-3);">Prefer a manual checkout? Clone the repo and symlink <code>./sealock</code> onto your <code>PATH</code>.</p>
+            <p class="step-note">Prefer a manual checkout? Clone the repo and symlink <code>./sealock</code> onto your <code>PATH</code>.</p>
           </div>
         </div>
       </div>

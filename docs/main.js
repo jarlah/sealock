@@ -197,5 +197,53 @@
     });
   });
 
+  // Mobile navigation drawer
+  const navHeader = document.querySelector("header.nav");
+  const navToggle = document.getElementById("nav-toggle");
+  const mobileNav = document.getElementById("mobile-nav");
+
+  if (navToggle && mobileNav) {
+    const setNavOpen = (open) => {
+      navToggle.setAttribute("aria-expanded", String(open));
+      mobileNav.hidden = !open;
+    };
+
+    navToggle.addEventListener("click", () => {
+      const isOpen = navToggle.getAttribute("aria-expanded") === "true";
+      setNavOpen(!isOpen);
+    });
+
+    mobileNav.querySelectorAll("a").forEach((link) => {
+      link.addEventListener("click", () => setNavOpen(false));
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && navToggle.getAttribute("aria-expanded") === "true") {
+        setNavOpen(false);
+        navToggle.focus();
+      }
+    });
+
+    document.addEventListener("click", (event) => {
+      if (
+        navToggle.getAttribute("aria-expanded") === "true" &&
+        navHeader &&
+        !navHeader.contains(event.target)
+      ) {
+        setNavOpen(false);
+      }
+    });
+
+    const desktopMq = window.matchMedia("(min-width: 981px)");
+    const handleDesktopChange = (event) => {
+      if (event.matches) setNavOpen(false);
+    };
+    if (desktopMq.addEventListener) {
+      desktopMq.addEventListener("change", handleDesktopChange);
+    } else if (desktopMq.addListener) {
+      desktopMq.addListener(handleDesktopChange);
+    }
+  }
+
   render();
 })();
