@@ -114,6 +114,12 @@ test('classifyIp judges tunnel/translation IPv6 by the embedded IPv4 and always 
     '64:ff9b::127.0.0.1',
     '64:ff9b::a9fe:a9fe',
     '64:ff9b:1::a9fe:a9fe',
+    // Local-use NAT64 (64:ff9b:1::/48): the prefix length is operator-chosen,
+    // so the embedded IPv4 is unknowable (here 168.63.129.16 under a /64,
+    // 8.8.8.8 under a /96) and the whole /48 fails closed
+    '64:ff9b:1:0:a8:3f81:1000:0',
+    '64:ff9b:1::808:808',
+    '64:ff9b:1:fffe::808:808',
     '2002:7f00:1::1',
     '2002:a9fe:a9fe::1',
     // Teredo and discard-only prefixes
@@ -134,7 +140,6 @@ test('classifyIp judges tunnel/translation IPv6 by the embedded IPv4 and always 
   for (const priv of [
     '::10.0.0.1',
     '64:ff9b::10.0.0.1',
-    '64:ff9b:1::808:808',
     '2002:c0a8:101::1',
     'fec0::1',
     '2001:db8::1',
@@ -304,6 +309,15 @@ test('live proxy enforces allowlist, Host header normalization, CONNECT tunnelin
     const denied = await httpViaProxy(proxyPort, 'http://blocked.example.com/secret');
     assert.equal(denied.statusCode, 403);
     assert.ok(logs.some((l) => l.includes('EGRESS_BLOCKED GET blocked.example.com:80 reason=not_in_allowlist')));
+
+    // 3b. Host names the URL parser accepts but that could forge summary
+    // entries ("a,b.example") are rejected before anything is logged
+    const logCount = logs.length;
+    for (const forged of ['http://a,b.example/', 'http://a!b.example/', "http://a'b.example/"]) {
+      const res = await httpViaProxy(proxyPort, forged);
+      assert.equal(res.statusCode, 400, `expected 400 for ${forged}`);
+    }
+    assert.equal(logs.length, logCount);
 
     // 4. Disallowed port on allowed IP is blocked
     const deniedPort = await httpViaProxy(proxyPort, 'http://127.0.0.1:9999/');

@@ -458,7 +458,7 @@ trap 'exit 143' TERM
 # A writable workspace lets the agent plant git hooks or config that the host
 # runs later; remember what is there now so the exit report can show changes.
 if [ -z "$READONLY" ]; then
-    GIT_SNAPSHOT=$(mktemp)
+    GIT_SNAPSHOT=$(guard_mktemp_outside "$TARGET_DIR")
     guard_git_snapshot "$TARGET_DIR" "$GIT_SNAPSHOT"
 fi
 

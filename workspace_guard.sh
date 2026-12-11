@@ -106,37 +106,57 @@ _guard_digest() {
 }
 
 # Symlinks are fingerprinted by their target and never followed, so a link
-# planted by the agent cannot make the host read an arbitrary file.
+# planted by the agent cannot make the host read an arbitrary file. Regular
+# files also record the executable bit: git only runs executable hooks, so a
+# chmod +x on an existing hook activates it without changing its content.
 _guard_fingerprint() {
     local path="$1"
     if [ -L "$path" ]; then
         printf 'link:%s' "$(readlink "$path" | _guard_digest)"
     elif [ -f "$path" ]; then
+        if [ -x "$path" ]; then printf '%s' 'x:'; else printf '%s' '-:'; fi
         _guard_digest < "$path"
     else
         printf 'other'
     fi
 }
 
+# Usage: guard_mktemp_outside <dir>
+# Prints the path of a new temp file that is not inside <dir> (mktemp honors
+# $TMPDIR, which may point into the workspace, where the agent could delete
+# or rewrite it).
+guard_mktemp_outside() {
+    local dir="$1" f parent
+    f=$(mktemp) || return 1
+    parent=$(cd "$(dirname "$f")" 2>/dev/null && pwd -P) || parent=""
+    if [ -n "$parent" ] && [ "$parent" != "$dir" ] && ! _guard_is_inside "$parent" "$dir"; then
+        printf '%s\n' "$f"
+        return 0
+    fi
+    rm -f "$f"
+    mktemp /tmp/sealock.XXXXXX
+}
+
 # Usage: guard_git_snapshot <dir> <outfile>
 # Writes "<fingerprint><TAB><path relative to dir>" for every git config,
-# hook, attributes file and gitdir pointer found in the workspace.
+# hook, attributes file and gitdir/commondir pointer found in the workspace.
+# Every .git at any depth is covered (vendored deps and node_modules
+# included): a shell prompt that runs `git status` makes any directory the
+# user later enters a place where git runs.
 guard_git_snapshot() {
     local dir="$1"
     local out="$2"
     : > "$out"
     (
         cd "$dir" 2>/dev/null || exit 0
-        find . -maxdepth 5 \
-            \( -name node_modules -o -name _build -o -name deps -o -name target \
-               -o -name .venv -o -name venv -o -name __pycache__ \) -prune \
-            -o -name .git -print0 2>/dev/null |
+        find . -name .git -print0 -prune 2>/dev/null |
         while IFS= read -r -d '' gitpath; do
             if [ -d "$gitpath" ] && [ ! -L "$gitpath" ]; then
-                find "$gitpath" -maxdepth 8 \
+                find "$gitpath" \
                     \( -name objects -o -name refs -o -name logs -o -name lfs -o -name rr-cache \) -prune \
                     -o \( \( -type f -o -type l \) \
-                          \( -name config -o -name config.worktree -o -path '*/hooks/*' -o -path '*/info/attributes' \) \
+                          \( -name config -o -name config.worktree -o -name commondir \
+                             -o -path '*/hooks/*' -o -path '*/info/attributes' \) \
                           ! -name '*.sample' -print0 \) \
                     -o \( -type l \( -name hooks -o -name info \) -print0 \) 2>/dev/null
             else
@@ -145,7 +165,13 @@ guard_git_snapshot() {
             fi
         done |
         while IFS= read -r -d '' path; do
-            printf '%s\t%s\n' "$(_guard_fingerprint "$path")" "${path#./}"
+            # The path is chosen inside the sandbox. Replace every control byte
+            # (NUL, TAB and newline included) with '?' so one file is always one
+            # TAB-separated record and one report line: a name containing a
+            # newline or TAB can neither forge/hide an entry nor corrupt the
+            # before/after diff keying (the same mapping is applied both times).
+            rel=$(printf '%s' "${path#./}" | LC_ALL=C tr '\000-\037\177' '?')
+            printf '%s\t%s\n' "$(_guard_fingerprint "$path")" "$rel"
         done
     ) | LC_ALL=C sort > "$out"
 }
@@ -156,18 +182,26 @@ guard_git_snapshot() {
 guard_git_report() {
     local dir="$1"
     local before="$2"
-    if [ -z "$before" ] || [ ! -f "$before" ]; then
+    if [ -z "$before" ]; then
+        return 0
+    fi
+    if [ ! -f "$before" ]; then
+        {
+            echo
+            echo "Warning: the git snapshot taken before this session ($before) is gone, so sealock cannot tell whether git configuration or hooks in $dir changed."
+            echo "Review .git/config and .git/hooks before running git in this directory."
+        } >&2
         return 0
     fi
 
     local after changes
-    after=$(mktemp) || return 0
+    after=$(guard_mktemp_outside "$dir") || return 0
     guard_git_snapshot "$dir" "$after"
     # Paths are chosen inside the sandbox: drop control bytes before they
-    # reach the user's terminal.
+    # reach the user's terminal. Records are told apart by file name, not
+    # by FNR, so an empty "before" snapshot still counts as the baseline.
     changes=$(awk -F '\t' '
-        FNR == 1 { file++ }
-        file == 1 { before[$2] = $1; next }
+        FILENAME == ARGV[1] { before[$2] = $1; next }
         {
             seen[$2] = 1
             if (!($2 in before)) print $2 "\tadded"

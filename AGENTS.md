@@ -88,7 +88,7 @@ Security rules for plugins:
 ### Workspace Guards (`workspace_guard.sh`)
 
 - The mounted workspace is the sandbox's only write path to the host. `guard_check_mount_target` refuses `/`, `$HOME` and parents of `$HOME` (override: `--allow-unsafe-dir`) and asks for confirmation (aborting without a TTY) before a writable mount that contains `SCRIPT_DIR`.
-- `guard_git_snapshot` runs before the session for writable mounts and `guard_git_report` runs from the `cleanup` trap once the container has started. It lists added/modified/removed `.git/config`, `config.worktree`, `hooks/*`, `info/attributes` and `.git` pointer files across nested repositories. It never follows symlinks (the agent controls them) and hashes with SHA-256.
+- `guard_git_snapshot` runs before the session for writable mounts and `guard_git_report` runs from the `cleanup` trap once the container has started. It lists added/modified/removed `.git/config`, `config.worktree`, `commondir`, `hooks/*`, `info/attributes` and `.git` pointer files across nested repositories at any depth (no directories are skipped). It never follows symlinks (the agent controls them), hashes with SHA-256 and records the executable bit (git only runs executable hooks). The baseline is created with `guard_mktemp_outside` so a `TMPDIR` inside the workspace cannot put it within the agent's reach, and a baseline that has disappeared is reported, never silently skipped.
 - Keep both Bash 3.2 compatible (no associative arrays, no `mapfile`).
 
 ### Herdr (`herdr/`)

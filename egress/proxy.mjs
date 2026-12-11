@@ -293,6 +293,15 @@ function embeddedIpv4(hi, lo) {
   return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
 }
 
+// Only IP literals and plain DNS names may be used as a destination: the host
+// is echoed into the egress log and the exit summary (comma-separated), so a
+// name carrying separators or control bytes could forge entries there.
+export function isPlainHost(host) {
+  if (typeof host !== 'string' || !host) return false;
+  if (net.isIP(host)) return true;
+  return host.length <= 253 && /^[a-z0-9._-]+$/.test(host);
+}
+
 export function classifyIp(ip) {
   const family = net.isIP(ip);
   if (family === 4) return classifyIpv4(ip);
@@ -320,10 +329,14 @@ export function classifyIp(ip) {
   ) {
     return classifyIpv4(embeddedIpv4(groups[6], groups[7]));
   }
-  // Local-use NAT64 (64:ff9b:1::/48): never global, and still judged by the
-  // embedded IPv4 address.
+  // Local-use NAT64 (64:ff9b:1::/48, RFC 8215). The operator picks the
+  // translation prefix length inside it (/48, /56, /64 or /96, RFC 6052
+  // section 2.2), and RFC 8215 section 5 says a node must not assume where an
+  // embedded IPv4 address sits. Without that length the destination (which
+  // may be a metadata endpoint) cannot be judged, and decoding under every
+  // layout hits 0.0.0.0/8 for nearly every address, so fail closed.
   if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) {
-    return classifyIpv4(embeddedIpv4(groups[6], groups[7])) === 'always_blocked' ? 'always_blocked' : 'private';
+    return 'always_blocked';
   }
   // 6to4 (2002::/16) embeds the IPv4 address right after the prefix.
   if (groups[0] === 0x2002) {
@@ -374,12 +387,7 @@ export function parseConnectAuthority(authority) {
   const port = Number(portStr);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const normalizedHost = normalizeHost(host);
-  if (!normalizedHost) return null;
-  // Only IP literals and plain DNS names: the target is echoed into the
-  // egress log and the exit summary, so nothing else may get that far.
-  if (!net.isIP(normalizedHost) && (normalizedHost.length > 253 || !/^[a-z0-9._-]+$/.test(normalizedHost))) {
-    return null;
-  }
+  if (!isPlainHost(normalizedHost)) return null;
   return { host: normalizedHost, port };
 }
 
@@ -569,6 +577,13 @@ export function createEgressProxy(options = {}) {
 
     const host = normalizeHost(targetUrl.hostname);
     const port = targetUrl.port ? Number(targetUrl.port) : 80;
+    // The URL parser accepts names such as "a,b.example"; never let one reach
+    // the log (same rule as CONNECT targets).
+    if (!isPlainHost(host)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('400 Bad Request: invalid target host\n');
+      return;
+    }
 
     const matchedRule = matchAllowlist(rules, host, port);
     if (!matchedRule) {
